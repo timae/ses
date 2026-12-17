@@ -16,7 +16,7 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "ses",
-	Short: "AI session manager — capture and resume Claude Code & Codex sessions",
+	Short: "AI session manager — find, resume, share and measure Claude Code, Codex and Cowork sessions",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 		// Skip DB for help commands
 		if cmd.Name() == "help" || cmd.Name() == "completion" {
@@ -37,6 +37,7 @@ var rootCmd = &cobra.Command{
 }
 
 func init() {
+	rootCmd.Version = buildVersion() // enables ses --version; also sent in fleet heartbeats
 	home, _ := os.UserHomeDir()
 	defaultDB := filepath.Join(home, ".ses", "index.db")
 	rootCmd.PersistentFlags().StringVar(&dbPath, "db", defaultDB, "path to SQLite database")
