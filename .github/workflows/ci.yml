@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Everything except the macOS menu bar app, which needs Cocoa (see below).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on:"; echo "$unformatted"; exit 1
+          fi
+      - name: list packages
+        run: go list ./... | grep -v -E '/internal/tray$|/cmd/ses-menu$' > packages.txt
+      - name: vet
+        run: xargs go vet < packages.txt
+      - name: build
+        run: xargs go build < packages.txt
+      - name: test
+        run: xargs go test < packages.txt
+
+  menu-bar:
+    # macOS runners are scarce and can queue for a long time, so the menu bar
+    # app (menuet: CGo + Cocoa) is built on pushes to main only, not on PRs.
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet
+        run: go vet ./...
+      - name: build
+        run: go build ./...
+      - name: test
+        run: go test ./...

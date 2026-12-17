@@ -94,7 +94,10 @@ func TestUploadRoundTripAndView(t *testing.T) {
 	// transparently decompressing so we can verify the bytes are gzipped.
 	rReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/s/"+ur.ID+"/raw.json.gz", nil)
 	rReq.Header.Set("Accept-Encoding", "gzip")
-	rResp, _ := ts.Client().Do(rReq)
+	rResp, err := ts.Client().Do(rReq)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer rResp.Body.Close()
 	if rResp.StatusCode != http.StatusOK {
 		t.Fatalf("raw status = %d", rResp.StatusCode)
@@ -151,7 +154,10 @@ func TestViewReturnsGoneForExpired(t *testing.T) {
 	gz, _ := gzipJSON(Share{ID: id, Messages: []ShareMsg{{Role: "user", Content: "x"}}})
 	_ = srv.store.Put(nil, id, time.Now().Add(-time.Minute), gz)
 
-	resp, _ := ts.Client().Get(ts.URL + "/s/" + id)
+	resp, err := ts.Client().Get(ts.URL + "/s/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusGone {
 		t.Fatalf("want 410, got %d", resp.StatusCode)
@@ -216,7 +222,10 @@ func TestConsumeSingleUseDeletes(t *testing.T) {
 	}
 
 	// Second consume returns 404 because the share was deleted.
-	cResp2, _ := ts.Client().Post(ts.URL+"/v1/shares/"+ur.ID+"/consume", "", nil)
+	cResp2, err := ts.Client().Post(ts.URL+"/v1/shares/"+ur.ID+"/consume", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer cResp2.Body.Close()
 	if cResp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("second consume status = %d, want 404", cResp2.StatusCode)
@@ -285,7 +294,10 @@ func TestHandoffHTMLDoesNotLeakTranscript(t *testing.T) {
 	}
 
 	// Raw download is blocked for handoff
-	rResp, _ := ts.Client().Get(ts.URL + "/s/" + ur.ID + "/raw.json.gz")
+	rResp, err := ts.Client().Get(ts.URL + "/s/" + ur.ID + "/raw.json.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer rResp.Body.Close()
 	if rResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("raw.json.gz for handoff should be 403, got %d", rResp.StatusCode)
@@ -294,7 +306,10 @@ func TestHandoffHTMLDoesNotLeakTranscript(t *testing.T) {
 
 func TestHealthz(t *testing.T) {
 	ts, _ := newTestServer(t)
-	resp, _ := ts.Client().Get(ts.URL + "/healthz")
+	resp, err := ts.Client().Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("want 200, got %d", resp.StatusCode)

@@ -19,8 +19,8 @@ var (
 )
 
 var listCmd = &cobra.Command{
-	Use:   "list",
-	Short: "Browse sessions",
+	Use:     "list",
+	Short:   "Browse sessions",
 	Aliases: []string{"ls"},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		f := db.ListFilter{Limit: listLimit}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/fatih/color"
 	"github.com/timae/ses/internal/db"
+	"github.com/timae/ses/internal/pricing"
 )
 
 func StatsDashboard(s *db.Stats) {
@@ -22,7 +23,7 @@ func StatsDashboard(s *db.Stats) {
 
 	fieldBox(w, "Total sessions", fmt.Sprintf("%d", s.Total))
 	fieldBox(w, "This week", fmt.Sprintf("%d", s.ThisWeek))
-	fieldBox(w, "Avg duration", formatDuration(s.AvgDurationSec))
+	fieldBox(w, "Median duration", formatDuration(s.MedianDurationSec))
 	fieldBox(w, "Avg messages/session", fmt.Sprintf("%.0f", s.AvgMessages))
 	fieldBox(w, "Total tool calls", fmt.Sprintf("%d", s.TotalToolCalls))
 
@@ -31,12 +32,12 @@ func StatsDashboard(s *db.Stats) {
 		fmt.Println("╠" + line + "╣")
 		centerBox(w, "BY SOURCE", false)
 		fmt.Println("║" + strings.Repeat(" ", w) + "║")
-		for name, count := range s.BySource {
+		for _, e := range s.BySource {
 			pct := 0
 			if s.Total > 0 {
-				pct = count * 100 / s.Total
+				pct = e.Count * 100 / s.Total
 			}
-			fieldBox(w, "  "+name, fmt.Sprintf("%d  (%d%%)", count, pct))
+			fieldBox(w, "  "+e.Name, fmt.Sprintf("%d  (%d%%)", e.Count, pct))
 		}
 	}
 
@@ -45,8 +46,8 @@ func StatsDashboard(s *db.Stats) {
 		fmt.Println("╠" + line + "╣")
 		centerBox(w, "BY MODEL", false)
 		fmt.Println("║" + strings.Repeat(" ", w) + "║")
-		for name, count := range s.ByModel {
-			fieldBox(w, "  "+name, fmt.Sprintf("%d", count))
+		for _, e := range s.ByModel {
+			fieldBox(w, "  "+e.Name, fmt.Sprintf("%d", e.Count))
 		}
 	}
 
@@ -117,15 +118,32 @@ func StatsDashboard(s *db.Stats) {
 		fieldBox(w, "  API calls", fmt.Sprintf("%d", s.Tokens.APICalls))
 
 		if len(s.TokensByModel) > 0 {
+			var totalUSD float64
+			var unpriced int64
 			fmt.Println("║" + strings.Repeat(" ", w) + "║")
-			fieldBox(w, "  By model", "in+out")
+			fieldBox(w, "  By model", "in+out   ~API $")
 			for _, m := range s.TokensByModel {
 				name := m.Model
-				if len(name) > 24 {
-					name = name[:24]
+				if len(name) > 22 {
+					name = name[:22]
 				}
-				fieldBox(w, "    "+name, formatTokens(m.InputTokens+m.OutputTokens))
+				usd, ok := pricing.Cost(m.Model, m.InputTokens, m.OutputTokens,
+					m.CacheCreationTokens, m.CacheReadTokens)
+				cost := "     -"
+				if ok {
+					totalUSD += usd
+					cost = fmt.Sprintf("%6s", formatUSD(usd))
+				} else {
+					unpriced += m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
+				}
+				fieldBox(w, "    "+name, fmt.Sprintf("%6s   %s", formatTokens(m.InputTokens+m.OutputTokens), cost))
 			}
+			fmt.Println("║" + strings.Repeat(" ", w) + "║")
+			fieldBox(w, "  Est. API cost", formatUSD(totalUSD))
+			if unpriced > 0 {
+				fieldBox(w, "  (unpriced tokens)", formatTokens(unpriced))
+			}
+			fieldBox(w, "  list prices as of", pricing.AsOf)
 		}
 	}
 
@@ -238,6 +256,16 @@ func formatTokens(n int64) string {
 		return fmt.Sprintf("%.1fk", float64(n)/1e3)
 	}
 	return fmt.Sprintf("%d", n)
+}
+
+func formatUSD(v float64) string {
+	switch {
+	case v >= 10_000:
+		return fmt.Sprintf("$%.1fk", v/1000)
+	case v >= 100:
+		return fmt.Sprintf("$%.0f", v)
+	}
+	return fmt.Sprintf("$%.2f", v)
 }
 
 func formatDuration(seconds float64) string {

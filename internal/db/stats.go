@@ -2,20 +2,23 @@ package db
 
 import (
 	"fmt"
+	"sort"
 	"time"
 )
 
 type Stats struct {
-	Total          int
-	ThisWeek       int
-	AvgDurationSec float64
-	AvgMessages    float64
-	TotalToolCalls int
-	BySource       map[string]int
-	ByModel        map[string]int
-	TopProjects    []CountEntry
-	TopTags        []CountEntry
-	DailyActivity  []DayCount
+	Total    int
+	ThisWeek int
+	// MedianDurationSec is first-to-last message time. Median, not mean:
+	// sessions resumed days later have multi-day spans that swamp an average.
+	MedianDurationSec float64
+	AvgMessages       float64
+	TotalToolCalls    int
+	BySource          []CountEntry // sorted by count, descending
+	ByModel           []CountEntry // sorted by count, descending
+	TopProjects       []CountEntry
+	TopTags           []CountEntry
+	DailyActivity     []DayCount
 
 	Tokens        TokenTotals
 	TokensByModel []ModelTokens // sorted by input+output, descending
@@ -39,10 +42,7 @@ type DayCount struct {
 }
 
 func (db *DB) GetStats(f ListFilter) (*Stats, error) {
-	s := &Stats{
-		BySource: make(map[string]int),
-		ByModel:  make(map[string]int),
-	}
+	s := &Stats{}
 
 	// Build WHERE clause
 	where, args := buildStatsWhere(f)
@@ -56,24 +56,20 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 		FROM sessions %s`, where), args...)
 	row.Scan(&s.Total, &s.AvgMessages, &s.TotalToolCalls)
 
-	// Compute avg duration in Go
+	// Median duration, computed in Go (timezone format in DB)
 	durRows, _ := db.conn.Query(fmt.Sprintf(
 		"SELECT started_at, ended_at FROM sessions %s", where), args...)
 	if durRows != nil {
-		var totalDur float64
-		var durCount int
+		var durs []float64
 		for durRows.Next() {
 			var startedAt, endedAt time.Time
 			durRows.Scan(&startedAt, &endedAt)
 			if !endedAt.IsZero() && endedAt.After(startedAt) {
-				totalDur += endedAt.Sub(startedAt).Seconds()
-				durCount++
+				durs = append(durs, endedAt.Sub(startedAt).Seconds())
 			}
 		}
 		durRows.Close()
-		if durCount > 0 {
-			s.AvgDurationSec = totalDur / float64(durCount)
-		}
+		s.MedianDurationSec = median(durs)
 	}
 
 	// This week
@@ -96,7 +92,7 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 			var name string
 			var count int
 			rows.Scan(&name, &count)
-			s.BySource[name] = count
+			s.BySource = append(s.BySource, CountEntry{Name: name, Count: count})
 		}
 	}
 
@@ -112,7 +108,7 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 			if name == "" {
 				name = "(unknown)"
 			}
-			s.ByModel[name] = count
+			s.ByModel = append(s.ByModel, CountEntry{Name: name, Count: count})
 		}
 	}
 
@@ -212,6 +208,18 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 	}
 
 	return s, nil
+}
+
+func median(xs []float64) float64 {
+	if len(xs) == 0 {
+		return 0
+	}
+	sort.Float64s(xs)
+	mid := len(xs) / 2
+	if len(xs)%2 == 1 {
+		return xs[mid]
+	}
+	return (xs[mid-1] + xs[mid]) / 2
 }
 
 func buildStatsWhere(f ListFilter) (string, []any) {

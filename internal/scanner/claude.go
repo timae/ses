@@ -1,8 +1,8 @@
 package scanner
 
 import (
-	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,22 +47,22 @@ type claudeHistoryEntry struct {
 
 // claudeTranscriptLine from projects/*/sessionId.jsonl
 type claudeTranscriptLine struct {
-	Type      string             `json:"type"` // "user", "assistant", "file-history-snapshot", "progress"
-	UUID      string             `json:"uuid"`
-	SessionID string             `json:"sessionId"`
-	Timestamp string             `json:"timestamp"`
-	CWD       string             `json:"cwd"`
-	GitBranch string             `json:"gitBranch"`
-	Version   string             `json:"version"`
-	Message   claudeMessage      `json:"message"`
+	Type      string        `json:"type"` // "user", "assistant", "file-history-snapshot", "progress"
+	UUID      string        `json:"uuid"`
+	SessionID string        `json:"sessionId"`
+	Timestamp string        `json:"timestamp"`
+	CWD       string        `json:"cwd"`
+	GitBranch string        `json:"gitBranch"`
+	Version   string        `json:"version"`
+	Message   claudeMessage `json:"message"`
 }
 
 type claudeMessage struct {
-	ID      string            `json:"id"`
-	Role    string            `json:"role"`
-	Model   string            `json:"model"`
-	Usage   *claudeUsage      `json:"usage"`
-	Content json.RawMessage   `json:"content"`
+	ID      string          `json:"id"`
+	Role    string          `json:"role"`
+	Model   string          `json:"model"`
+	Usage   *claudeUsage    `json:"usage"`
+	Content json.RawMessage `json:"content"`
 }
 
 type claudeUsage struct {
@@ -77,9 +77,9 @@ type claudeContentBlock struct {
 	Text      string          `json:"text"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
-	ID        string          `json:"id"`           // present on tool_use
-	ToolUseID string          `json:"tool_use_id"`  // present on tool_result, pairs with tool_use.ID
-	Content   json.RawMessage `json:"content"`      // tool_result body: string or [{type,text}]
+	ID        string          `json:"id"`          // present on tool_use
+	ToolUseID string          `json:"tool_use_id"` // present on tool_result, pairs with tool_use.ID
+	Content   json.RawMessage `json:"content"`     // tool_result body: string or [{type,text}]
 	IsError   bool            `json:"is_error"`
 }
 
@@ -107,8 +107,7 @@ func (s *ClaudeScanner) Discover() ([]SessionFile, error) {
 	historyMap := make(map[string]claudeHistoryEntry)
 	histFile := filepath.Join(s.Home, "history.jsonl")
 	if f, err := os.Open(histFile); err == nil {
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+		sc := NewLineScanner(f)
 		for sc.Scan() {
 			var e claudeHistoryEntry
 			if json.Unmarshal(sc.Bytes(), &e) == nil && e.SessionID != "" {
@@ -186,12 +185,11 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 	}
 
 	var messages []model.Message
-	filesMap := make(map[string]string) // path -> action
+	filesMap := make(map[string]string)       // path -> action
 	toolUses := make(map[string]toolCallInfo) // tool_use.id -> info, for pairing with tool_result
 	usage := newUsageAccumulator()
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 2*1024*1024), 2*1024*1024)
+	sc := NewLineScanner(f)
 
 	for sc.Scan() {
 		var line claudeTranscriptLine
@@ -290,6 +288,10 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 				}
 			}
 		}
+	}
+
+	if err := sc.Err(); err != nil {
+		return nil, nil, fmt.Errorf("reading transcript: %w", err)
 	}
 
 	// Populate files

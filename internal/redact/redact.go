@@ -268,4 +268,3 @@ func (urlRule) Apply(s string) (string, int) {
 	})
 	return s, n
 }
-
