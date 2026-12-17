@@ -132,6 +132,9 @@ func runWatcher() error {
 
 	coworkPoll := time.NewTicker(5 * time.Minute)
 	defer coworkPoll.Stop()
+	fleetPoll := time.NewTicker(2 * time.Minute) // results of your `ses ask` requests
+	defer fleetPoll.Stop()
+	checkFleetTasks(watchQuiet)
 	scanCowork := func() {
 		if coworkOrch == nil {
 			return
@@ -155,6 +158,8 @@ func runWatcher() error {
 			sendHeartbeat()
 		case <-coworkPoll.C:
 			scanCowork()
+		case <-fleetPoll.C:
+			checkFleetTasks(watchQuiet)
 		case event, ok := <-watcher.Events:
 			if !ok {
 				return nil

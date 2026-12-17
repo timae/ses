@@ -42,6 +42,7 @@ type runMonitor struct {
 	turnsExceeded  bool
 	canceled       bool
 	resultErr      string
+	resultText     string // final message of a successful run
 	tailLines      []string
 }
 
@@ -143,6 +144,8 @@ func monitorRun(ctx context.Context, stdout io.Reader, task fleet.Task, p Policy
 			}
 			if line.IsError {
 				m.resultErr = tailStr(line.Result, 300)
+			} else {
+				m.resultText = line.Result
 			}
 		}
 		m.mu.Unlock()

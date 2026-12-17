@@ -56,6 +56,12 @@ credentials, which you preview before anything is uploaded. Links expire.
 Handoff links work only once and drop the recipient straight into the session
 with context. The share server is yours: a small Go binary you host yourself.
 
+**Hand work to your team's idle machines (experimental).**
+`ses ask "finish the flaky test"` from inside a repo queues the task with
+your session context attached. A teammate who's out runs `ses away`, and
+their machine picks it up and pushes a result branch. You get a notification.
+Self-hosted, with an allowlist, token caps and an audit log on every machine.
+
 **Zero effort, local first.**
 A background daemon and a macOS menu bar app keep the index current and
 one click away. The index is a single SQLite file in `~/.ses/`. Nothing leaves
@@ -338,44 +344,62 @@ share. Handoff links differ from shares in three ways:
 
 ### For teams: Fleet (experimental)
 
-Fleet pools a team's spare capacity: everyone's `ses` reports token usage to a
-self-hosted coordinator, anyone can queue a background task (prompt, repo,
-token budget), and teammates who opt in run queued tasks on their own machine
-under their own login while they're away.
+Fleet lets teammates hand tasks to each other's idle machines. You're stuck
+or out of time; someone else is on holiday with a machine that could be
+working. Tasks run on the volunteer's machine, under their own login.
 
 > **Check your plan's terms before enrolling anyone.** Seats are licensed per
 > person. Fleet never shares credentials, but it does let other people's tasks
 > use an absent person's seat. Whether that's allowed under your agreement is
 > a question for your Anthropic account team, not something this tool can settle.
 
-```bash
-ses fleet login --url https://fleet.internal.example --key sesf_…
-ses fleet board                             # who has headroom right now
-ses fleet enqueue --repo git@github.com:acme/widget --title "finish flaky-test fix" \
-  --prompt-file task.md --handoff a3f2 --max-tokens 500000 --max-turns 30
-ses fleet tasks --mine                      # track; `ses fleet cancel <id>` to stop
+**Join** with the command from your invite (admins create one with `ses fleet invite <email>`):
 
-# Opting in as a worker
-ses away config --allow-repo git@github.com:acme/ --max-tokens-per-day 2000000 \
-  --window "Sat 00:00-24:00" --window "Mon-Fri 19:00-07:00"
-ses away on && ses away --install
-ses away off                                # kill switch
+```bash
+ses fleet join https://fleet.example.com/j/7KqF…
 ```
+
+**Ask for help** from inside the repo you're working in:
+
+```bash
+ses ask "finish the flaky refresh-token test"
+```
+
+`ses` fills in the repo (your `origin`), the branch to start from (your
+current pushed branch) and context from your latest session in this repo,
+redacted like a share. When a result branch is ready, the `ses` daemon sends
+a notification. `ses fleet` shows who's away and how your requests are going;
+`ses fleet task <id>` shows the agent's summary of what it did.
+
+**Lend your machine** while you're out:
+
+```bash
+ses away --until monday      # or: 3d, 12h, tomorrow, 2026-12-24; no --until = until ses back
+ses back                     # stop now; a task in flight is stopped and requeued
+```
+
+With no setup, away mode only takes tasks for repos you've already worked
+on from this machine, spends at most 2M tokens a day, and runs in the
+background, ending by itself at `--until`. `ses away status` shows what ran;
+`ses away config` changes the defaults (repo allowlist, daily cap, time
+windows, allowed tools, timeout).
 
 Safety rails:
 
-- **Nothing runs without an allowlist.** The worker only claims tasks for
-  repos the seat owner listed, within a daily token cap and optional time windows.
+- **Nothing runs outside the allowlist.** By default that's the repos you've
+  worked on locally; `ses away config --allow-repo` adds others (an org URL
+  like `github.com/acme` allows all its repos).
 - **Restricted permissions.** Runs use `--permission-mode acceptEdits` and a
   configurable `--allowedTools` set, never `--dangerously-skip-permissions`.
-- **Budgets are enforced live.** The worker stops a run the moment it crosses
-  its token or turn budget. Weighted tokens = `input + output + cache_write + cache_read/10`.
-- **Three ways to stop it:** `ses away off` locally, `ses fleet cancel` per
-  task, or an admin disabling the seat's key.
-- **Two audit trails:** the coordinator logs every task event, and the worker
-  keeps `~/.ses/worker/audit.jsonl` so the seat owner sees what ran under their account.
+- **Budgets are enforced live.** A run stops the moment it crosses its token
+  or turn budget. Weighted tokens = `input + output + cache_write + cache_read/10`.
+- **Three ways to stop it:** `ses back` on the machine, `ses fleet cancel` per
+  task, or an admin re-inviting or disabling the seat.
+- **Two audit trails:** the coordinator logs every task event, and each
+  machine keeps `~/.ses/worker/audit.jsonl` so its owner sees what ran under
+  their account.
 
-Setup, including a step-by-step Deploio deployment, is in
+Setting up a coordinator, including a step-by-step Deploio deployment, is in
 [Self-hosting the fleet coordinator](#self-hosting-the-fleet-coordinator).
 
 ---
@@ -401,7 +425,9 @@ Setup, including a step-by-step Deploio deployment, is in
 | `ses stats` | Usage dashboard (`--since`, `--until`, `--project`, `--source`) |
 | `ses share <id>` | Redacted, expiring share link (`--dry-run`, `--expires`, `--name`, `--redact=strict`; `login`, `list`, `revoke`) |
 | `ses handoff <id>` | Single-use handoff link (`--note`, `--expires`, `--chain`) |
-| `ses fleet …` / `ses away …` | Team capacity sharing (experimental) |
+| `ses ask "<task>"` | Hand a task to a teammate's idle machine (fleet, experimental) |
+| `ses away [--until …]` / `ses back` | Lend this machine to the fleet while you're out |
+| `ses fleet` | Fleet overview; `init`, `invite`, `join`, `task`, `cancel`, `report` |
 | `ses update` | Update to the newest release (`--check`, `--channel main`, `--auto daily\|weekly\|off`, `--force`, `--no-restart`) |
 
 `--db <path>` on any command uses a different index (default `~/.ses/index.db`). `ses --version` prints the installed version.
@@ -533,7 +559,12 @@ repository Deploio can reach.
    nctl get application fleet -o json | jq -r '.status.atProvider.defaultURLs[0]'
    ```
 
-5. Add seats and enroll machines, as shown below.
+5. Connect as the first admin, then invite your team:
+
+   ```sh
+   ses fleet init <app-url>          # asks for the admin token from step 3
+   ses fleet invite sam@example.com  # prints a join command to send to Sam
+   ```
 
 The server creates its tables on first start. If you attach the database to an
 existing app instead, run `nctl update application fleet --retry-release`
@@ -567,34 +598,33 @@ For a quick local run without Docker: `FLEET_ADMIN_TOKEN=dev go run ./cmd/fleet-
 | `FLEET_DB` | Path of a SQLite file. Used only when no PostgreSQL is configured. |
 | `FLEET_ADDR` | Listen address. Defaults to `0.0.0.0:$PORT` (Deploio sets `PORT`), else `:8081`. |
 | `FLEET_SWEEP_INTERVAL` | How often expired leases and tasks are swept. Default `1m`. |
+| `FLEET_DEFAULT_WEEKLY_BUDGET` | Weekly token budget given to people who join by invite, shown on the board. Default `0` (none). |
 
 The coordinator chooses its database in this order: `FLEET_DB_URL`, then an
 attached PostgreSQL service (`NINE_PGDB_<REF>_DSN` or `NINE_PG_<REF>_DSN`),
 then `FLEET_DB`. If `PORT` is set and none of these is, it refuses to start
 rather than keep its data on a container disk that's wiped on every deploy.
 
-#### Adding seats
-
-The API key is returned once; send it to the person over a secure channel.
+#### Adding people
 
 ```bash
-FLEET=https://<app-url>
-curl -X POST -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
-  -d '{"email":"sam@example.com","weekly_budget_tokens":300000000}' \
-  $FLEET/v1/admin/users
-# Sam runs: ses fleet login --url $FLEET --key <api_key>
-
-# rotate or disable later
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"rotate_key":true}' $FLEET/v1/admin/users/sam@example.com
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"disabled":true}'   $FLEET/v1/admin/users/sam@example.com
+ses fleet invite sam@example.com            # one-time join link, valid 7 days
+ses fleet invite lea@example.com --admin    # she can invite others too
 ```
 
-Capacity is approximate: the CLIs don't expose seat rate limits, so the admin
-sets a weekly token budget per seat and the board shows budget minus the last
-7 days' usage. `ses fleet report --since <date>` summarizes usage for license
-planning. Task prompts can reference internal code: keep seat keys and the
-admin token private, rotate keys when people leave, and put the coordinator
-behind your own network controls if your platform offers them.
+Lost a key, or someone left? Re-inviting a person gives them a new key and
+the old one stops working. To lock someone out entirely, disable their seat
+with the admin token:
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"disabled":true}' \
+  https://<app-url>/v1/admin/users/sam@example.com
+```
+
+`ses fleet report --since <date>` summarizes each seat's usage. Task prompts
+and attached context can reference internal code: keep join links, keys and
+the admin token private, and put the coordinator behind your own network
+controls if your platform offers them.
 
 ### Building from source
 

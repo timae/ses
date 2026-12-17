@@ -70,6 +70,18 @@ func Run(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hooks)
 			sendHeartbeat("off", "")
 			return nil
 		}
+		if p.Expired(time.Now()) {
+			// Away time is over: switch off for good, so a restart does nothing.
+			logf("away until %s has passed — switching off", p.Until)
+			if cur, err := LoadPolicy(); err == nil {
+				cur.Enabled = false
+				cur.Until = ""
+				SavePolicy(cur)
+			}
+			appendAudit(p.Workdir, AuditEntry{Event: "worker_stopped", Error: "until reached"})
+			sendHeartbeat("off", "")
+			return nil
+		}
 		if !p.InWindow(time.Now()) {
 			continue
 		}
@@ -104,8 +116,8 @@ func Run(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hooks)
 }
 
 func runOne(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hooks, task fleet.Task, logf func(string, ...any)) {
-	contextBlob := ""
-	if task.HandoffURL != "" && hooks.ConsumeHandoff != nil {
+	contextBlob := task.Context // stored with the task by `ses ask`
+	if contextBlob == "" && task.HandoffURL != "" && hooks.ConsumeHandoff != nil {
 		blob, err := hooks.ConsumeHandoff(task.HandoffURL)
 		if err != nil {
 			logf("task %s: consuming handoff failed (continuing on prompt only): %v", task.ID, err)
@@ -124,7 +136,20 @@ func runOne(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hoo
 	}
 
 	appendAudit(p.Workdir, AuditEntry{TaskID: task.ID, Event: "started"})
-	res := RunTask(ctx, task, contextBlob, p, lease)
+
+	// `ses back` (STOP file) or a shutdown signal interrupts the run. The
+	// task isn't reported as failed: its lease lapses and the coordinator's
+	// sweeper puts it back in the queue for someone else.
+	taskCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watchStopFile(taskCtx, p.StopFile(), cancel)
+	res := RunTask(taskCtx, task, contextBlob, p, lease)
+	if ctx.Err() != nil || stopFilePresent(p.StopFile()) {
+		appendAudit(p.Workdir, AuditEntry{TaskID: task.ID, Title: task.Title, RepoURL: task.RepoURL,
+			Event: "released", TokensUsed: res.TokensUsed, Error: "stopped by owner"})
+		logf("task %s stopped by owner; it returns to the queue when its lease expires", task.ID)
+		return
+	}
 
 	shareURL := ""
 	if res.SessionID != "" && hooks.ShareResultSession != nil {
@@ -143,6 +168,7 @@ func runOne(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hoo
 		TokensUsed:     res.TokensUsed,
 		NumTurns:       res.NumTurns,
 		LogTail:        res.LogTail,
+		Summary:        res.Summary,
 		Error:          res.Error,
 	}); err != nil {
 		logf("task %s: reporting result: %v", task.ID, err)
@@ -154,6 +180,28 @@ func runOne(ctx context.Context, client *fleetclient.Client, p Policy, hooks Hoo
 	})
 	logf("task %s finished: %s (branch=%s tokens=%d turns=%d) %s",
 		task.ID, res.Status, res.Branch, res.TokensUsed, res.NumTurns, res.Error)
+}
+
+func stopFilePresent(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// watchStopFile cancels the running task soon after the STOP file appears.
+func watchStopFile(ctx context.Context, path string, cancel context.CancelFunc) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if stopFilePresent(path) {
+				cancel()
+				return
+			}
+		}
+	}
 }
 
 // spentToday sums weighted tokens from today's audit entries — the local,

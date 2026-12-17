@@ -30,7 +30,7 @@ func LoadConfig() (Config, error) {
 	data, err := os.ReadFile(ConfigPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cfg, fmt.Errorf("no fleet config — run `ses fleet login --url <base> --key <api-key>` first")
+			return cfg, fmt.Errorf("not in a fleet yet: run the `ses fleet join …` command from your invite (admins: `ses fleet init <url>`)")
 		}
 		return cfg, err
 	}
@@ -91,7 +91,9 @@ func (c *Client) do(method, path string, in, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Key)
+	if c.cfg.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.Key)
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -218,4 +220,54 @@ func (c *Client) Report(since, until string) (UsageReport, error) {
 	var out UsageReport
 	err := c.do("GET", "/v1/usage/report"+q, nil, &out)
 	return out, err
+}
+
+// --- invites ----------------------------------------------------------------
+
+// URL is the coordinator base URL this client talks to.
+func (c *Client) URL() string { return c.cfg.URL }
+
+// Invite creates a one-time join code for email. The caller's key must be a
+// fleet admin's, or the server admin token (bootstrap).
+func (c *Client) Invite(email string, admin bool) (string, error) {
+	var out struct {
+		Code string `json:"code"`
+	}
+	err := c.do("POST", "/v1/invites", map[string]any{"email": email, "admin": admin}, &out)
+	return out.Code, err
+}
+
+// JoinURL is what an invitee runs `ses fleet join` with.
+func (c *Client) JoinURL(code string) string { return c.cfg.URL + "/j/" + code }
+
+// ParseJoinURL splits ".../j/<code>" into the coordinator base URL and code.
+func ParseJoinURL(raw string) (base, code string, err error) {
+	raw = strings.TrimSpace(raw)
+	i := strings.LastIndex(raw, "/j/")
+	if i < 0 || !strings.HasPrefix(raw, "http") {
+		return "", "", fmt.Errorf("not a join link (expected https://<fleet>/j/<code>): %q", raw)
+	}
+	base, code = raw[:i], strings.Trim(raw[i+3:], "/")
+	if code == "" {
+		return "", "", fmt.Errorf("join link has no code: %q", raw)
+	}
+	return base, code, nil
+}
+
+// Join redeems a code at base and returns the API key and the joined user.
+func Join(base, code, name string) (string, fleet.User, error) {
+	c := New(Config{URL: base})
+	var out struct {
+		User   fleet.User `json:"user"`
+		APIKey string     `json:"api_key"`
+	}
+	err := c.do("POST", "/v1/join", map[string]any{"code": code, "name": name}, &out)
+	return out.APIKey, out.User, err
+}
+
+// Me returns the user this client's key belongs to.
+func (c *Client) Me() (fleet.User, error) {
+	var u fleet.User
+	err := c.do("GET", "/v1/me", nil, &u)
+	return u, err
 }

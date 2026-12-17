@@ -22,6 +22,7 @@ type RunResult struct {
 	TokensUsed int64  // weighted
 	NumTurns   int
 	LogTail    string
+	Summary    string // the agent's closing message
 	Error      string
 }
 
@@ -137,6 +138,9 @@ func RunTask(ctx context.Context, task fleet.Task, contextBlob string, p Policy,
 	res.TokensUsed = mon.tokens
 	res.NumTurns = mon.turns
 	res.LogTail = mon.logTail()
+	mon.mu.Lock()
+	res.Summary = mon.resultText
+	mon.mu.Unlock()
 
 	switch {
 	case mon.budgetExceeded:
