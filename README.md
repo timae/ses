@@ -73,12 +73,20 @@ your machine unless you run `ses share` or `ses handoff`.
 
 **1. Install**
 
+Download the binary for your machine (macOS or Linux, Intel or ARM) into `~/.local/bin`:
+
 ```bash
-go install github.com/timae/ses/cmd/ses@latest
+os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+mkdir -p ~/.local/bin
+curl -fsSL "https://github.com/timae/ses/releases/latest/download/ses_${os}_${arch}.tar.gz" | tar -xz -C ~/.local/bin ses
 ```
 
-> Needs Go 1.25+ and `~/go/bin` on your `PATH`
-> (`export PATH="$HOME/go/bin:$PATH"` in `~/.zshrc` or `~/.bashrc`).
+> Make sure `~/.local/bin` is on your `PATH`
+> (`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc` or `~/.bashrc`).
+> Each release also lists its archives and a `checksums.txt` on the
+> [Releases page](https://github.com/timae/ses/releases).
+
+Or, with Go 1.25+: `go install github.com/timae/ses/cmd/ses@latest` (binary in `~/go/bin`).
 
 **2. Index your existing sessions**
 
@@ -117,9 +125,12 @@ ses update --channel main    # or track the newest commit instead of releases
 ses update --auto weekly     # check and install every Monday at 10:00 (or: daily, off)
 ```
 
-`ses update` uses the Go toolchain (`go install`). It also updates the menu
-bar app if you have it, and restarts the daemon, menu bar app and away worker
-so they run the new version (`--no-restart` to skip). It never replaces a
+`ses update` updates the way you installed: a downloaded binary is replaced
+with the new release download (checked against the release's checksums),
+a `go install`ed one is rebuilt with Go, which also updates the menu bar app.
+Either way it restarts the daemon, menu bar app and away worker so they run
+the new version (`--no-restart` to skip). `--channel main` builds from source
+and needs Go. It never replaces a
 build that's newer than the release. Scheduled runs log to `~/.ses/update.log`;
 `--auto` is macOS-only, so elsewhere put `ses update --quiet` in cron or a
 systemd timer.
