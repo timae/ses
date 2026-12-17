@@ -88,6 +88,7 @@ sessions. Re-running it only re-reads files that changed.
 ```bash
 ses watch --install    # background daemon, starts on login (macOS)
 ses menu --install     # optional: menu bar app with search and recent sessions
+ses update --auto weekly   # optional: install new releases automatically
 ```
 
 **4. Use it**
@@ -100,6 +101,22 @@ ses stats                      # usage dashboard
 ```
 
 Session IDs are short hashes; any unique prefix works (`ses show a3f2`).
+
+### Staying up to date
+
+```bash
+ses update --check           # is there a newer release?
+ses update                   # install it
+ses update --channel main    # or track the newest commit instead of releases
+ses update --auto weekly     # check and install every Monday at 10:00 (or: daily, off)
+```
+
+`ses update` uses the Go toolchain (`go install`). It also updates the menu
+bar app if you have it, and restarts the daemon, menu bar app and away worker
+so they run the new version (`--no-restart` to skip). It never replaces a
+build that's newer than the release. Scheduled runs log to `~/.ses/update.log`;
+`--auto` is macOS-only, so elsewhere put `ses update --quiet` in cron or a
+systemd timer.
 
 ---
 
@@ -384,8 +401,9 @@ Setup is in [Self-hosting the fleet coordinator](#self-hosting-the-fleet-coordin
 | `ses share <id>` | Redacted, expiring share link (`--dry-run`, `--expires`, `--name`, `--redact=strict`; `login`, `list`, `revoke`) |
 | `ses handoff <id>` | Single-use handoff link (`--note`, `--expires`, `--chain`) |
 | `ses fleet …` / `ses away …` | Team capacity sharing (experimental) |
+| `ses update` | Update to the newest release (`--check`, `--channel main`, `--auto daily\|weekly\|off`, `--force`, `--no-restart`) |
 
-`--db <path>` on any command uses a different index (default `~/.ses/index.db`).
+`--db <path>` on any command uses a different index (default `~/.ses/index.db`). `ses --version` prints the installed version.
 
 ### What gets indexed
 
@@ -404,10 +422,12 @@ the Cowork folder every 5 minutes.
 
 - The index is one SQLite file: `~/.ses/index.db`. Transcripts are referenced
   in place, not copied.
-- Nothing is sent anywhere except by `ses share`, `ses handoff`, and (if you
+- Nothing is sent anywhere except by `ses share`, `ses handoff`, `ses update`
+  (which asks the Go module proxy for the newest version), and (if you
   enrolled) Fleet heartbeats, which carry daily token counts, your hostname,
   `ses` version and worker status, but no prompts or code.
-- Logs: `~/.ses/watch.log` (daemon), `~/.ses/menu.log` (menu bar app).
+- Logs: `~/.ses/watch.log` (daemon), `~/.ses/menu.log` (menu bar app),
+  `~/.ses/update.log` (scheduled updates).
 - **The index isn't fully disposable.** Deleting it and running `ses scan`
   rebuilds whatever transcripts are still on disk, but sessions whose original
   files have been pruned exist only in the index.
