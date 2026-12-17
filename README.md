@@ -1,162 +1,212 @@
-# ses — AI Session Manager
+# ses
 
-A CLI tool that captures, indexes, and resumes abandoned Claude Code, OpenAI Codex, and Claude desktop (Cowork) sessions. Never lose context from an interrupted AI coding session again.
+**Never lose an AI coding session again.**
 
-## Problem
+`ses` keeps a local, searchable history of every session you run in Claude Code,
+OpenAI Codex and the Claude desktop app. Find the session you're thinking of,
+pick it up where it stopped, get back the log you pasted three weeks ago, see
+what your tokens went on, and hand a session to a teammate. It all runs on
+your machine, with no account.
 
-You start an AI coding session, get distracted or close the terminal, and later can't remember what you were working on or where you left off. Both Claude Code and Codex CLI store rich session data locally, but provide no way to browse, search, or resume past sessions.
+```bash
+go install github.com/timae/ses/cmd/ses@latest
+ses scan              # index everything you already have
+ses watch --install   # keep it indexed from now on
+ses resume            # pick a session, continue it with full context
+```
 
-**ses** is your safety net — it scans local session data, builds a searchable index, and generates context blobs you can paste into a new session to pick up exactly where you left off.
+---
 
-## Install
+## Why ses
 
-### CLI
+Claude Code and Codex write detailed transcripts to disk, but they don't help you
+find old sessions, they don't let you continue work across tools, and they
+delete old transcripts after a while. `ses` fills those gaps.
+
+**One history across all your AI tools.**
+Claude Code, Codex CLI and Claude desktop Cowork sessions go into one index.
+Search by text, filter by project, date, model or tag, and never wonder again
+*which* tool or terminal that conversation happened in.
+
+**Resume with context, not from scratch.**
+`ses resume --inject` starts a fresh Claude Code or Codex session that already
+knows the original goal, your key prompts, where the last one stopped, and
+which files it touched. It works across tools (continue a Codex session in
+Claude Code), and across sittings: link related sessions and resume the whole
+chain.
+
+**Keeps what the tools throw away.**
+Claude Code, Codex and the desktop app prune old transcripts. Anything `ses`
+has indexed (prompts, replies, tool outputs, files touched, token usage)
+stays in its index after the original file is gone.
+
+**Get back what you pasted.**
+That 90 KB log or JSON blob you pasted into some session? `ses pastes` lists
+every large paste across all sessions, biggest first, with a guess at what it
+is (log, JSON, XML…). `ses paste` gives it back byte for byte.
+
+**Know where your tokens go.**
+`ses stats` shows tokens per model and per day (including cache reads and
+writes) across every tool, plus an API-equivalent cost estimate, so you can
+compare models and spot the expensive sessions.
+
+**Share safely.**
+Send a teammate a link to a session, scrubbed of secrets, home paths and
+credentials, which you preview before anything is uploaded. Links expire.
+Handoff links work only once and drop the recipient straight into the session
+with context. The share server is yours: a small Go binary you host yourself.
+
+**Zero effort, local first.**
+A background daemon and a macOS menu bar app keep the index current and
+one click away. The index is a single SQLite file in `~/.ses/`. Nothing leaves
+your machine unless you run `ses share` or `ses handoff`.
+
+---
+
+## Quick start
+
+**1. Install**
 
 ```bash
 go install github.com/timae/ses/cmd/ses@latest
 ```
 
-> Requires `~/go/bin` in your `$PATH`. Add `export PATH="$HOME/go/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc` if not already set.
+> Needs Go 1.25+ and `~/go/bin` on your `PATH`
+> (`export PATH="$HOME/go/bin:$PATH"` in `~/.zshrc` or `~/.bashrc`).
 
-### Menu Bar App (macOS)
-
-```bash
-go install github.com/timae/ses/cmd/ses-menu@latest
-```
-
-> Requires CGo (`CGO_ENABLED=1`) and Xcode Command Line Tools.
-
-Or build both from source:
+**2. Index your existing sessions**
 
 ```bash
-git clone https://github.com/timae/ses.git
-cd ses
-go build -o ses ./cmd/ses
-CGO_ENABLED=1 go build -o ses-menu ./cmd/ses-menu
-```
-
-## Quick Start
-
-```bash
-# 1. Import all sessions from ~/.claude/, ~/.codex/ and the Claude desktop app
 ses scan
-
-# 2. Install the background daemon (recommended — never run scan again)
-ses watch --install
-
-# 3. Browse recent sessions
-ses list
-
-# 4. Resume a session directly into Claude Code or Codex
-ses resume a3f2 --inject
 ```
 
-## Commands
+This reads `~/.claude/`, `~/.codex/` and the Claude desktop app's Cowork
+sessions. Re-running it only re-reads files that changed.
 
-### Core
-
-| Command | Description |
-|---|---|
-| `ses scan [--full]` | Import sessions from `~/.claude/`, `~/.codex/` and Claude desktop Cowork into a local SQLite index |
-| `ses list [flags]` | Browse sessions with filters (`--since`, `--until`, `--project`, `--source`, `--tag`, `--limit`) |
-| `ses show <id>` | Display session details: metadata, conversation summary, files touched, linked sessions |
-| `ses search <query>` | Full-text search (FTS5) across session content |
-| `ses paste <id>` | Dump user turns (pastes) — full content, `--turn N` or `--grep PATTERN` |
-| `ses pastes` | List big pastes across all sessions, filter by `--min`, `--shape`, `--since`, etc. |
-| `ses tag <id> <tags>` | Add/remove comma-separated tags (`--remove` to delete) |
+**3. Keep it up to date automatically (recommended)**
 
 ```bash
-# Filter by source, project, date, or tag
-ses list --source claude --project myapp --since 2026-03-01
-
-# Search across all session content
-ses search "authentication bug"
-
-# Tag sessions for later
-ses tag a3f2 "auth,bug,urgent"
+ses watch --install    # background daemon, starts on login (macOS)
+ses menu --install     # optional: menu bar app with search and recent sessions
 ```
 
-### Resume & Inject
-
-| Command | Description |
-|---|---|
-| `ses resume <id>` | Generate markdown context blob for resuming a session |
-| `ses resume <id> --inject` | Launch a new Claude/Codex session pre-loaded with context |
-| `ses resume <id> --chain` | Include all linked sessions in the resume context |
-| `ses resume <id> --target codex` | Override which CLI to launch (default: matches session source) |
-
-The `--inject` flag writes the context to a temp file and launches the appropriate CLI:
-- **Claude Code**: Changes to the project directory, then runs `claude --append-system-prompt-file <context>`
-- **Codex CLI**: `codex --cd <project> <context>`
+**4. Use it**
 
 ```bash
-# Print resume context to stdout (pipe or copy manually)
-ses resume a3f2 | pbcopy
-
-# Launch directly into a new CLI session with context
-ses resume a3f2 --inject
-
-# Include context from linked sessions
-ses resume a3f2 --chain --inject
+ses list                       # recent sessions
+ses search "refresh token"     # full-text search
+ses resume                     # interactive picker → continue a session
+ses stats                      # usage dashboard
 ```
 
-### Watch (Background Daemon)
+Session IDs are short hashes; any unique prefix works (`ses show a3f2`).
 
-| Command | Description |
-|---|---|
-| `ses watch` | Watch for new sessions in the foreground |
-| `ses watch --install` | Install as a macOS LaunchAgent (starts on login, auto-restarts) |
-| `ses watch --uninstall` | Remove the LaunchAgent |
-| `ses watch --status` | Check if the daemon is running |
+---
 
-The daemon monitors `~/.claude/projects/` and `~/.codex/sessions/` for new or modified transcript files. When a session ends (or while it's in progress), the index is updated automatically. Claude desktop Cowork sessions are checked every 5 minutes instead of watched (that folder holds thousands of directories). No more manual `ses scan`.
+## What you can do
+
+### Find a session
 
 ```bash
-$ ses watch --install
-Daemon installed and started.
-  Binary:  ~/go/bin/ses
-  Plist:   ~/Library/LaunchAgents/io.timae.ses.watch.plist
-  Log:     ~/.ses/watch.log
-
-Sessions will be indexed automatically from now on.
-The daemon starts on login and restarts if it crashes.
-
-$ ses watch --status
-Daemon is running.
-  PID = 41418
-  Log: ~/.ses/watch.log (09:52)
+ses list --project myapp --since 2026-03-01      # filter by project, date, source, tag
+ses list --source cowork                          # only Claude desktop sessions
+ses search "migration rollback"                   # full-text over prompts and replies
+ses show a3f2                                     # details, files touched, linked sessions
+ses tag a3f2 auth,bugfix                          # tag it so you find it again
 ```
 
-### Menu Bar App (macOS)
+`ses resume` with no ID opens a fuzzy picker in the terminal: type to filter,
+press Enter to continue that session.
 
-A companion menu bar app that puts a robot (🤖) in your status bar.
+The **menu bar app** (macOS) puts the same thing in your status bar: the last
+five sessions, a search box, quick stats and the daemon's status. Click a
+session to copy its resume command.
 
-| Command | Description |
-|---|---|
-| `ses menu` | Launch the menu bar app |
-| `ses menu --install` | Install as a macOS LaunchAgent (starts on login) |
-| `ses menu --uninstall` | Remove the LaunchAgent |
-
-**What the robot shows:**
-- Daemon status (running/stopped)
-- Last 5 sessions — click to copy `ses resume <id> --inject` to clipboard
-- Quick stats (total sessions, this week)
-- **Search…** — opens a native prompt; on submit, the top 10 matches appear inline in the menu, each clickable to copy the resume command. A "Clear search" item shows while a query is active.
-- **Open picker in terminal…** — launches iTerm (or Terminal) running `ses resume`, dropping you into the bubble-tea fuzzy picker with live as-you-type search.
-- Scan Now / Restart Daemon actions
-
-Two different search UIs by design: the menu modal is for drive-by recall without leaving what you're doing; the terminal picker is for when you want to browse interactively.
+### Pick up where you left off
 
 ```bash
-# Install both the daemon and menu bar app
-ses watch --install
-ses menu --install
+ses resume a3f2 --inject            # new Claude Code / Codex session, pre-briefed
+ses resume a3f2 --target codex      # continue a Claude session in Codex (or vice versa)
+ses resume a3f2 | pbcopy            # or just copy the briefing and paste it anywhere
 ```
 
-### Stats (Analytics Dashboard)
+The briefing is plain Markdown:
+
+```markdown
+# Session Resume: Fix authentication bug in login flow
+
+## Context
+- **Project**: /home/user/myapp
+- **Git branch**: feature/auth-fix (at a1b2c3d4)
+- **When**: 2026-03-20T13:22:16Z (2h15m)
+- **Source**: claude (claude-opus-4-6)
+
+## Original Goal
+The login endpoint returns 401 even with valid credentials after the session migration...
+
+## Key Prompts During Session
+1. Can you check the session middleware?
+2. The token validation is failing on refresh tokens specifically
+
+## Where It Left Off
+I've updated the refresh token validation but haven't run the full test suite yet...
+
+## Files Touched
+- [edit] src/auth/middleware.ts
+- [edit] src/auth/tokens.ts
+```
+
+`--inject` writes this to a temp file and launches the right tool in the
+session's project directory (Claude Code with `--append-system-prompt-file`,
+Codex with `--cd`).
+
+**Work that spans several sessions** can be linked and resumed as one:
 
 ```bash
-ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex|cowork]
+ses link a3f2 b5c6 --reason "continuing auth fix"
+ses link a3f2 --list                 # show the chain
+ses resume a3f2 --chain --inject     # briefing covers every linked session, oldest first
+```
+
+**See what a session changed in git:**
+
+```bash
+ses diff a3f2 --stat                 # commits made during the session's time window
+ses diff a3f2 --files-only
+```
+
+If the session recorded its starting commit (Codex does), the diff runs from
+that commit to `HEAD`.
+
+### Get back something you pasted
+
+"I pasted a big log into Claude at some point, the model has forgotten it,
+and I don't remember which session it was."
+
+```bash
+ses pastes                           # every paste ≥ 2 KB, biggest first
+ses pastes --shape json --since 2026-03-01
+```
+
+```
+SESSION     TURN   SIZE      SHAPE  WHEN         PREVIEW
+9438865e    14     92.3KB    log    2026-03-20   2026-03-20 14:38:44.964 DEBUG: [ContentDelivery.Uploader…
+fb07663f    23     11.0KB    json   2026-03-09   [{"name":"Alt-Svc","value":"h3=…"}]
+```
+
+```bash
+ses paste 9438865e --turn 14 > recovered.log     # exactly what you pasted
+ses paste 9438865e --grep "ERROR|FATAL"          # or search one session's turns
+```
+
+`ses` stores every user turn in full, so pastes from sessions you indexed
+months ago show up too.
+
+### See where your tokens go
+
+```bash
+ses stats                                    # everything
+ses stats --source codex --since 2026-12-01  # any combination of filters
 ```
 
 ```
@@ -174,24 +224,6 @@ ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex|
 ║   claude                       82  (57%) ║
 ║   codex                        36  (25%) ║
 ║   cowork                       24  (16%) ║
-╠══════════════════════════════════════════╣
-║                 BY MODEL                 ║
-║                                          ║
-║   claude-opus-5-5                     61 ║
-║   claude-sonnet-5-5                   45 ║
-║   gpt-6.3-astra                       36 ║
-╠══════════════════════════════════════════╣
-║               TOP PROJECTS               ║
-║                                          ║
-║   ~/projects/webapp                   38 ║
-║   ~/projects/api-server               27 ║
-║   ~/projects/mobile-app               19 ║
-╠══════════════════════════════════════════╣
-║          ACTIVITY (last 7 days)          ║
-║                                          ║
-║  Mon 03/24  ████████████  6              ║
-║  Tue 03/25  ██████░░░░░░  3              ║
-║  ...                                     ║
 ╠══════════════════════════════════════════╣
 ║                  TOKENS                  ║
 ║                                          ║
@@ -217,340 +249,181 @@ ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex|
 ║  Mon 03/24  ████████████  58.1M          ║
 ║  Tue 03/25  ████░░░░░░░░  19.0M          ║
 ║  ...                                     ║
-╠══════════════════════════════════════════╣
-║               TOP TAGS                   ║
-║                                          ║
-║  #bug (12)  #refactor (8)  #deploy (5)   ║
 ╚══════════════════════════════════════════╝
 ```
 
-Token figures come from the per-response `usage` that Claude Code, Cowork and
-Codex write into their transcripts. Every section honours the filters, except
-the session-count activity chart, which always covers all sessions.
+The dashboard also shows sessions by model, top projects, a 7-day activity
+chart and top tags. A few things worth knowing:
 
-- **Median duration** is first-to-last message time. It's a median because a
-  session resumed days later has a multi-day span that would swamp an average.
-- **Est. API cost** prices each model's tokens at Anthropic's published API
-  list prices (`internal/pricing`, dated in the output). On subscription seats
-  nothing is billed per token: read it as an API-equivalent yardstick, not an
-  invoice. Cache writes are priced at the 1-hour rate (2x input), which is
-  what Claude Code uses. Non-Claude models are shown with `-` and counted
-  under "unpriced tokens".
-- **Coverage:** tokens only exist for transcripts that were still on disk when
-  `ses` first parsed them. Claude Code, Codex and the desktop app delete old
-  transcripts, so run the daemon (`ses watch --install`) to keep history.
+- **Est. API cost** prices each model's tokens at Anthropic's published list
+  prices (dated in the output). On a subscription seat nothing is billed per
+  token, so read it as an API-equivalent yardstick, not an invoice. Cache
+  writes are priced at the 1-hour rate, which is what Claude Code uses.
+  Non-Claude models show `-` and are counted as unpriced.
+- **Median duration** is used because a session resumed days later has a
+  multi-day span that would swamp an average.
+- **Coverage:** token figures exist only for transcripts that were still on
+  disk when `ses` first read them, which is another reason to run the daemon.
 
-### Diff (Git Changes)
+### Share a session
 
-Show the code changes made during a session by finding commits within the session's time window.
+Show a teammate what happened (a bug repro, or a session where a prompting
+technique worked well) with a link they open in a browser:
 
 ```bash
-# Full diff
-ses diff a3f2
-
-# File-level summary
-ses diff a3f2 --stat
-
-# Just file names
-ses diff a3f2 --files-only
+ses share a3f2 --dry-run                                  # see exactly what would be uploaded
+ses share a3f2 --expires 7d --name "auth bug repro"       # upload; prints the URL
+ses share list                                            # what you've shared, and when it expires
+ses share revoke <share-id>                               # take it down early
 ```
 
-```
-$ ses diff a3f2 --stat
- src/auth/middleware.ts       | 45 ++++++++---
- src/auth/tokens.ts          | 23 +++--
- src/auth/tests/auth.test.ts | 67 ++++++++++++++
- 3 files changed, 112 insertions(+), 23 deletions(-)
-```
+Before upload, `ses` scrubs the transcript, and `--dry-run` shows you the
+result and a report of what was removed. Nothing leaves your machine on a dry
+run.
 
-If the session recorded a starting git commit (Codex sessions do this), the diff shows changes from that commit to HEAD. Otherwise, it finds all commits within the session's start/end time range.
-
-### Link (Chain Sessions)
-
-Chain related sessions that are part of the same task across multiple sittings.
-
-```bash
-# Link two sessions
-ses link a3f2 b5c6 --reason "continuing auth fix"
-
-# View the chain
-ses link a3f2 --list
-Sessions linked to a3f2:
-  → b5c6d7e8 claude — Run the full test suite (continuing auth fix)
-  ← 1a2b3c4d codex  — Initial investigation (same bug)
-
-# Resume with full chain context
-ses resume a3f2 --chain
-```
-
-The `--chain` flag on resume generates a combined context blob that includes summaries from all linked sessions in chronological order, giving the AI the full history of your multi-session task.
-
-Linked sessions also appear in `ses show`:
-
-```
-$ ses show a3f2
-Session a3f2b5c6
-────────────────────────────────────────────────────────────
-  Source:        claude (claude-opus-4-6)
-  ...
-
-Linked Sessions
-  → b5c6d7e8 claude — Run the full test suite (continuing auth fix)
-  ← 1a2b3c4d codex  — Initial investigation (same bug)
-```
-
-### Paste Recovery
-
-"I pasted a big JSON / log / file into Claude at some point but the assistant can't recall it, and I don't remember when or in which session." Two commands bridge that gap.
-
-```bash
-# List every big user paste across all sessions, biggest first
-ses pastes                          # default: turns ≥ 2 KB
-ses pastes --min 500 --limit 100    # smaller threshold, longer list
-ses pastes --shape json             # only turns that look like JSON
-ses pastes --shape log --since 2026-03-01
-ses pastes --project myapp
-```
-
-Output is one row per turn — session id · turn # · size · detected shape · when · first 80 chars:
-
-```
-SESSION     TURN   SIZE      SHAPE  WHEN         PREVIEW
-9438865e    14     92.3KB    log    2026-03-20   2026-03-20 14:38:44.964 DEBUG: [ContentDelivery.Uploader…
-e8a10aed    7      25.7KB    xml    2026-03-18   <task-notification>
-fb07663f    23     11.0KB    json   2026-03-09   [{"name":"Alt-Svc","value":"h3=…"}]
-```
-
-Scan the list, recognize the one you mean, then dump it:
-
-```bash
-# Dump every user turn in a session, separated by headers on stderr
-ses paste 9438865e
-
-# Or just the one turn you want, straight to stdout (pipes cleanly)
-ses paste 9438865e --turn 14 | pbcopy
-ses paste 9438865e --turn 14 > recovered.log
-
-# Or filter by regex across all turns
-ses paste 9438865e --grep "ERROR|FATAL"
-```
-
-**What's going on under the hood:** the scanner has always stored the full text of every user turn (no truncation) in SQLite's `user_prompts` table. `ses pastes` queries that table with a `LENGTH(content) >= ?` filter; shape is a set of cheap heuristics applied at query time (no migration, no reindex). If you scanned sessions months ago, your old big pastes show up the moment you run `ses pastes`.
-
-### Share (Preview)
-
-`ses share <id>` redacts a session transcript, uploads it to a share server you run, and returns a time-limited URL you can paste into Slack or a PR. Point it at your own instance — the hosted server is a pure-Go binary at `cmd/share-server` with a Dockerfile for deploio / any container platform. See [Running the share server](#running-the-share-server) below.
-
-```bash
-# One-time: configure the CLI against your share server
-ses share login --url https://share.example.com --token <bearer>
-
-# Preview what would be uploaded (no network)
-ses share a3f2 --dry-run
-
-# Upload for real — prints the URL on stdout, so `| pbcopy` works
-ses share a3f2 --expires 7d --name "auth bug repro"
-
-# Stricter redaction (also scrubs emails and URL paths)
-ses share a3f2 --dry-run --redact=strict
-
-# See what you've shared from this machine (expires + label)
-ses share list
-
-# Pull a share down early
-ses share revoke <share-id>
-```
-
-Example output header:
-
-```
-# Share preview: a3f2b5c6
-
-Project:   /Users/you/myapp
-Source:    claude
-Messages:  48
-Redaction: default
-
-## Redaction report
-  git-remote     1
-  path           12
-  secret         2
-  total:         486 chars removed
-
-## Scrubbed transcript
-...
-```
-
-**What the default mode scrubs:**
-
-| Rule | Catches |
+| Rule | Removes |
 |---|---|
-| `path` | Replaces your home directory with `~` everywhere (content + file paths) |
-| `git-remote` | URLs like `https://user:token@host/…` and `ssh://user@host/…` |
-| `secret` | OpenAI (`sk-…`), Anthropic (`sk-ant-…`), GitHub PATs (`ghp_…`, `github_pat_…`), AWS keys (`AKIA…`), bearer tokens, JWTs, `-----BEGIN PRIVATE KEY-----` blocks, env assignments like `FOO_TOKEN=…` |
-| `long-paste` | Truncates any single message over 8 KB (2 KB in strict) |
+| `path` | Your home directory, replaced with `~` everywhere |
+| `git-remote` | Credentials in URLs like `https://user:token@host/…` |
+| `secret` | API keys (OpenAI, Anthropic, GitHub, AWS), bearer tokens, JWTs, private-key blocks, `FOO_TOKEN=…` assignments |
+| `long-paste` | Truncates any single message over 8 KB |
 
-Strict mode additionally scrubs email addresses and the path/query portion of URLs.
+`--redact=strict` also removes email addresses and URL paths, and truncates at
+2 KB. If you find a secret shape that slips through, please
+[open an issue](https://github.com/timae/ses/issues), describing the *shape*,
+never the secret itself.
 
-**How to help**: run `ses share <id> --dry-run` against your real sessions and [file an issue](https://github.com/timae/ses/issues) if you see:
+Anyone with a share URL can read it, so choose the expiry to match how
+sensitive the code is. Sharing needs a share server; see
+[Self-hosting the share server](#self-hosting-the-share-server).
 
-- A secret shape that wasn't caught (tell us the *shape*, not the actual secret — e.g. "Stripe `sk_live_…` keys aren't matched")
-- A false positive that's scrubbing something harmless
-- A long paste that should have been kept intact
+### Hand a session to a teammate
 
-No data leaves your machine when you run `--dry-run`. The output only goes to your terminal.
-
-#### Vibe pairing (showing each other how you work with Claude)
-
-Static share isn't only for "I'm stuck, look at this." It's also how you show teammates *how you work* with Claude Code — the prompt craft, the tool sequencing, the knowing-when-to-course-correct. `ses search` + `ses share` turns any session that went well into a one-URL case study. This is the closest thing to pair-programming you get when the other half of the pair is an AI.
-
-Concrete flow:
+When you're stuck mid-task and want someone else to continue, a handoff gives
+them the session with context, not just something to read:
 
 ```bash
-# 1. You just had a great session — Claude one-shot a tricky migration.
-#    Find it.
-ses search "user_role migration"
+# You
+ses handoff a3f2 --note "refresh works, test flaky at tokens_spec.rb:142" --chain
+# → prints a single-use URL; send it by DM
 
-# 2. Share it with a long expiry and a descriptive name so it still makes
-#    sense when a teammate opens the link next week.
-ses share 4b29 \
-  --expires 30d \
-  --name "migration: plan-first, one-tool-per-turn, early sanity-check"
-
-# 3. Drop the URL in #ai-eng with one line about the technique:
-#    "the trick was asking for the plan BEFORE the edits — the model
-#    caught two bad assumptions I'd have merged otherwise. URL: …"
-```
-
-Teammates open the URL in a browser (no CLI needed) and read the full transcript — scrubbed the same way as any share, so paths and secrets are safe while the underlying *technique* is what comes through: the exact prompts you used, when you interrupted, how you phrased corrections, which tools ran in which order.
-
-**When static share fits vibe pairing**, and when it doesn't:
-
-| Situation | Reach for |
-|---|---|
-| "Look at this session I had — this prompt pattern is worth copying" | `ses share` (long expiry, descriptive `--name`, broadcast to channel) |
-| "I want to riff with you on this pattern live" | Screenshare — no amount of async shared sessions beats seeing each other's cursor move |
-| "I'm stuck, can you take over from where I am" | `ses handoff` — see below |
-| "Here's a pattern I want to pin for the team's handbook" | `ses share` + link it from your internal docs; renew before 30 days expire, or bump `--expires` |
-
-Because static-share URLs are link-as-capability (anyone with the URL can read), pick the expiry deliberately — 30 days is generous for a "come learn from this" link, but if the transcript references internal code, prefer 7d and re-share on demand.
-
-#### Running the share server
-
-The server is a small HTTP service with four endpoints (upload, HTML view, raw download, revoke) and a background sweeper that deletes expired shares. Storage is filesystem-backed — persist a single directory and you keep state across restarts.
-
-```bash
-# Local run
-SHARE_BEARER=$(openssl rand -hex 24) \
-SHARE_PUBLIC_URL=http://localhost:8080 \
-SHARE_DATA_DIR=./data/shares \
-go run ./cmd/share-server
-
-# Container image
-docker build -f cmd/share-server/Dockerfile -t ses-share-server .
-docker run --rm \
-  -e SHARE_BEARER=$(openssl rand -hex 24) \
-  -e SHARE_PUBLIC_URL=https://share.example.com \
-  -v ses-share-data:/data \
-  -p 8080:8080 \
-  ses-share-server
-```
-
-| Env | Required | Default | Purpose |
-|---|---|---|---|
-| `SHARE_BEARER` | yes | — | Bearer token the CLI sends on upload + revoke |
-| `SHARE_PUBLIC_URL` | yes | — | External base URL, used when building share URLs |
-| `SHARE_DATA_DIR` | no | `/data/shares` (container) / `./data/shares` (local) | Storage directory |
-| `SHARE_ADDR` | no | `:8080` | Listen address |
-| `SHARE_SWEEP_INTERVAL` | no | `15m` | How often expired shares are deleted |
-| `SHARE_MAX_BODY_BYTES` | no | `10485760` | Upload cap (10 MB) |
-
-Deploying on [deploio](https://deplo.io) (Nine's PaaS) or any container platform: push the image, set the four env vars, mount a persistent volume at `/data`, done. Shares are single-file-per-upload so a nightly volume snapshot is sufficient backup.
-
-### Handoff (Mid-Session)
-
-Static share is read-only. If you're in the middle of a session and need to *hand it off* to a teammate so they can continue the task, use `ses handoff`:
-
-```bash
-# Sender (mid-stuck)
-ses handoff a3f2 \
-  --note "token refresh works, test flaky on refresh_rotation — look at tokens_spec.rb:142" \
-  --expires 24h \
-  --chain               # also bundle linked prior sessions
-# → prints: single-use handoff URL
-```
-
-```bash
-# Recipient, on their own machine
-cd ~/code/myapp                      # their copy of the project
+# Your teammate, in their checkout of the project
 ses resume --from https://share.example.com/s/abc
-# → consumes the URL (deletes it server-side), saves a scrubbed local copy
-#   to ~/.ses/handoffs/, launches Claude Code with the note, transcript
-#   summary, linked-session chain, and files-touched manifest all injected
-#   as the system prompt.
 ```
 
-`--project <path>` overrides which directory Claude Code launches in — defaults to the recipient's current working directory.
+Their Claude Code starts with your note at the top, a summary of the
+transcript, the files touched and any linked sessions, all scrubbed like a
+share. Handoff links differ from shares in three ways:
 
-**How this differs from static share:**
+- **Single use.** The first claim deletes it on the server; a forwarded link returns 404.
+- **The browser page doesn't reveal the transcript**, only the note, metadata and the command to run.
+- **Shorter default expiry:** 24 hours instead of 7 days.
 
-- **Single-use by default.** The first `ses resume --from <url>` deletes the share server-side. Forwarding the URL after that returns 404.
-- **HTML view doesn't leak the transcript.** The claim page shows the note, metadata, files list, and the exact CLI command to run — but the messages are only returned to `POST /v1/shares/{id}/consume`, which the browser never calls.
-- **Shorter default expiry.** `ses handoff` defaults to 24h, not 7d — handoffs are meant to be picked up soon.
-- **Full context blob.** The recipient's Claude Code gets: the sender's note pinned at the top, the original session's metadata, the files-touched manifest, linked-session briefs, and a resume-style summary of the transcript — all redacted the same way static shares are.
+### For teams: Fleet (experimental)
 
-Because the claim URL is the capability, **only share the handoff URL with the intended recipient** (DM, not a public channel). Anyone with the URL who reaches `consume` first wins the claim.
+Fleet pools a team's spare capacity: everyone's `ses` reports token usage to a
+self-hosted coordinator, anyone can queue a background task (prompt, repo,
+token budget), and teammates who opt in run queued tasks on their own machine
+under their own login while they're away.
 
-## Running in Containers / Sandboxed Environments
-
-`ses` reads session data from `~/.claude/` and `~/.codex/` on the local filesystem. If you run Claude Code or Codex inside a container, DevContainer, or remote VM, you need to make the session data accessible.
-
-### Option 1: Volume mount (recommended)
-
-Mount the container's session directories to persistent storage on the host:
+> **Check your plan's terms before enrolling anyone.** Seats are licensed per
+> person. Fleet never shares credentials, but it does let other people's tasks
+> use an absent person's seat. Whether that's allowed under your agreement is
+> a question for your Anthropic account team, not something this tool can settle.
 
 ```bash
-docker run \
-  -v ~/.claude:/root/.claude \
-  -v ~/.codex:/root/.codex \
-  your-image
+ses fleet login --url https://fleet.internal.example --key sesf_…
+ses fleet board                             # who has headroom right now
+ses fleet enqueue --repo git@github.com:acme/widget --title "finish flaky-test fix" \
+  --prompt-file task.md --handoff a3f2 --max-tokens 500000 --max-turns 30
+ses fleet tasks --mine                      # track; `ses fleet cancel <id>` to stop
+
+# Opting in as a worker
+ses away config --allow-repo git@github.com:acme/ --max-tokens-per-day 2000000 \
+  --window "Sat 00:00-24:00" --window "Mon-Fri 19:00-07:00"
+ses away on && ses away --install
+ses away off                                # kill switch
 ```
 
-For Docker Compose:
+Safety rails:
 
-```yaml
-volumes:
-  - ~/.claude:/root/.claude
-  - ~/.codex:/root/.codex
-```
+- **Nothing runs without an allowlist.** The worker only claims tasks for
+  repos the seat owner listed, within a daily token cap and optional time windows.
+- **Restricted permissions.** Runs use `--permission-mode acceptEdits` and a
+  configurable `--allowedTools` set, never `--dangerously-skip-permissions`.
+- **Budgets are enforced live.** The worker stops a run the moment it crosses
+  its token or turn budget. Weighted tokens = `input + output + cache_write + cache_read/10`.
+- **Three ways to stop it:** `ses away off` locally, `ses fleet cancel` per
+  task, or an admin disabling the seat's key.
+- **Two audit trails:** the coordinator logs every task event, and the worker
+  keeps `~/.ses/worker/audit.jsonl` so the seat owner sees what ran under their account.
 
-Then run `ses` on the host as normal — the daemon picks up sessions automatically.
+Setup is in [Self-hosting the fleet coordinator](#self-hosting-the-fleet-coordinator).
 
-### Option 2: Install ses inside the container
+---
 
-Add `ses` to your container image:
+## Reference
 
-```dockerfile
-RUN go install github.com/timae/ses/cmd/ses@latest
-```
+### Commands
 
-Run `ses scan` and `ses list` inside the container. Note that the background daemon and menu bar app are host-only features.
+| Command | What it does |
+|---|---|
+| `ses scan [--full]` | Index sessions from all sources (`--full` re-reads everything) |
+| `ses watch [--install \| --uninstall \| --status]` | Keep the index current in the background |
+| `ses menu [--install \| --uninstall]` | macOS menu bar app |
+| `ses list` | Browse sessions (`--since`, `--until`, `--project`, `--source`, `--tag`, `--limit`) |
+| `ses search <query>` | Full-text search |
+| `ses show <id>` | Session details |
+| `ses tag <id> <tags> [--remove]` | Add or remove comma-separated tags |
+| `ses resume [<id>]` | Briefing for a session; no ID opens the picker (`--inject`, `--chain`, `--target`, `--from`) |
+| `ses link <id> <id> [--reason]` | Link sessions into a chain (`--list` to view) |
+| `ses diff <id>` | Git changes made during a session (`--stat`, `--files-only`) |
+| `ses pastes` | List large pastes (`--min`, `--shape`, `--since`, `--project`, `--limit`) |
+| `ses paste <id>` | Print a session's user turns (`--turn N`, `--grep PATTERN`) |
+| `ses stats` | Usage dashboard (`--since`, `--until`, `--project`, `--source`) |
+| `ses share <id>` | Redacted, expiring share link (`--dry-run`, `--expires`, `--name`, `--redact=strict`; `login`, `list`, `revoke`) |
+| `ses handoff <id>` | Single-use handoff link (`--note`, `--expires`, `--chain`) |
+| `ses fleet …` / `ses away …` | Team capacity sharing (experimental) |
 
-### Option 3: Copy session data out
+`--db <path>` on any command uses a different index (default `~/.ses/index.db`).
 
-If you can't mount volumes, copy the session directories after your work:
+### What gets indexed
+
+| Source | Where `ses` reads it | What it keeps |
+|---|---|---|
+| **Claude Code** | `~/.claude/` | Prompts and replies, tool calls and outputs, files read/edited, git branch, model, token usage |
+| **Codex CLI** | `~/.codex/` | Prompts and replies, commands run, git branch/commit, model, token usage |
+| **Claude desktop: Cowork** | `~/Library/Application Support/Claude/local-agent-mode-sessions/` (override: `ses scan --cowork-home`) | Same as Claude Code; the project is the folder you selected in Cowork |
+| **Claude desktop: Code tab** | `~/.claude/` | Indexed as Claude Code |
+| **Claude desktop: Chat tab** | n/a | Not available: chats are stored only on Anthropic's servers |
+
+The daemon watches the Claude Code and Codex folders for changes and checks
+the Cowork folder every 5 minutes.
+
+### Storage and privacy
+
+- The index is one SQLite file: `~/.ses/index.db`. Transcripts are referenced
+  in place, not copied.
+- Nothing is sent anywhere except by `ses share`, `ses handoff`, and (if you
+  enrolled) Fleet heartbeats, which carry daily token counts, your hostname,
+  `ses` version and worker status, but no prompts or code.
+- Logs: `~/.ses/watch.log` (daemon), `~/.ses/menu.log` (menu bar app).
+- **The index isn't fully disposable.** Deleting it and running `ses scan`
+  rebuilds whatever transcripts are still on disk, but sessions whose original
+  files have been pruned exist only in the index.
+
+### Running in containers
+
+`ses` reads session data from the local filesystem. If Claude Code or Codex
+runs in a container, DevContainer or remote VM, make that data visible to the
+host by mounting it:
 
 ```bash
-docker cp <container>:/root/.claude/ ~/.claude/
-docker cp <container>:/root/.codex/ ~/.codex/
-ses scan
+docker run -v ~/.claude:/root/.claude -v ~/.codex:/root/.codex your-image
 ```
-
-### DevContainers / GitHub Codespaces
-
-Add the volume mount to your `.devcontainer/devcontainer.json`:
 
 ```json
+// .devcontainer/devcontainer.json
 {
   "mounts": [
     "source=${localEnv:HOME}/.claude,target=/root/.claude,type=bind",
@@ -559,242 +432,98 @@ Add the volume mount to your `.devcontainer/devcontainer.json`:
 }
 ```
 
-## What It Captures
+Then run `ses` on the host as usual. Alternatives: install `ses` inside the
+container (`go install github.com/timae/ses/cmd/ses@latest`; no daemon or menu
+bar there), or `docker cp` the folders out and run `ses scan`.
 
-From **Claude Code** (`~/.claude/`):
-- Session metadata (UUID, PID, working directory, start time)
-- Full conversation transcripts with tool calls
-- Git branch at time of session
-- Files read, written, and edited
-- Model used (e.g. `claude-opus-4-6`)
+### Self-hosting the share server
 
-From **Codex CLI** (`~/.codex/`):
-- Session metadata (UUID, working directory, git branch/commit)
-- User prompts and agent responses
-- Function calls (commands executed)
-- Model used (e.g. `gpt-6.3-astra`) and per-response token usage
-
-From the **Claude desktop app**
-(`~/Library/Application Support/Claude/local-agent-mode-sessions/`, override with `ses scan --cowork-home`):
-- **Cowork** sessions, indexed as source `cowork`. Their transcripts are in
-  Claude Code format, so everything above applies, including token usage.
-  The project is the folder you selected in Cowork, or `cowork` if none.
-- **Code** tab sessions already live in `~/.claude/` and are indexed as `claude`.
-- **Chat** tab conversations are stored only on Anthropic's servers and can't be indexed.
-
-Claude Code transcripts also carry per-message token usage (deduplicated by
-message id), which feeds `ses stats`.
-
-## Resume Output
-
-The `ses resume` command generates structured markdown like this:
-
-```markdown
-# Session Resume: Fix authentication bug in login flow
-
-## Context
-- **Project**: /home/user/myapp
-- **Git branch**: feature/auth-fix (at a1b2c3d4)
-- **When**: 2026-03-20T13:22:16Z (2h15m)
-- **Source**: claude (claude-opus-4-6)
-- **Messages**: 48, **Tool calls**: 23
-
-## Original Goal
-The login endpoint returns 401 even with valid credentials after the session migration...
-
-## Key Prompts During Session
-1. Can you check the session middleware?
-2. The token validation is failing on refresh tokens specifically
-3. Try running the integration tests
-
-## What Was Accomplished
-Identified the root cause in the token refresh logic...
-
-## Where It Left Off
-I've updated the refresh token validation but haven't run the full test suite yet...
-
-## Files Touched
-- [edit] src/auth/middleware.ts
-- [edit] src/auth/tokens.ts
-- [read] src/auth/tests/integration.test.ts
-
-## Resume Instructions
-Continue working on this task. The session was interrupted.
-Pick up where the previous assistant left off.
-Review the files listed above for current state.
-```
-
-### Fleet (Team Capacity Sharing)
-
-Enterprise seats come with per-person token quotas — and the quota of whoever
-is on vacation expires unused. Fleet turns that into shared capacity, without
-ever sharing accounts: **work moves to the tokens, tokens never move at all.**
-
-How it works:
-
-1. Every seat's `ses` reports its token usage (parsed from local transcripts)
-   to a self-hosted coordinator. `ses fleet board` shows who has headroom.
-2. Anyone can queue a background task: a prompt + repo + token budget,
-   optionally with full session context attached via the existing handoff
-   mechanism.
-3. Before going off, a teammate runs `ses away` — an opt-in worker on *their*
-   machine that claims matching tasks and runs Claude Code headlessly under
-   *their* account, pushes a result branch, and reports back with a redacted
-   result-session link.
+A small Go service: upload, browser view, raw download, revoke, and a sweeper
+that deletes expired shares. It stores files in one directory.
 
 ```bash
-# One-time enrollment (key from your fleet admin)
-ses fleet login --url https://fleet.internal.example --key sesf_…
+docker build -f cmd/share-server/Dockerfile -t ses-share-server .
+docker run --rm -p 8080:8080 -v ses-share-data:/data \
+  -e SHARE_BEARER=$(openssl rand -hex 24) \
+  -e SHARE_PUBLIC_URL=https://share.example.com \
+  ses-share-server
 
-# Who has capacity right now?
-ses fleet board
-
-# Queue work for an idle seat, with context from your stuck session
-ses fleet enqueue --repo git@github.com:acme/widget \
-  --title "finish flaky-test fix" \
-  --prompt-file task.md \
-  --handoff a3f2b5c6 \
-  --max-tokens 500000 --max-turns 30
-
-# Track it
-ses fleet tasks --mine
-ses fleet task <id>          # detail + event log
-ses fleet cancel <id>        # remote cancel, honored mid-run
-
-# Before your vacation: define standing consent, then turn the worker on
-ses away config --allow-repo git@github.com:acme/ \
-  --max-tokens-per-day 2000000 \
-  --window "Sat 00:00-24:00" --window "Sun 00:00-24:00" --window "Mon-Fri 19:00-07:00"
-ses away on && ses away --install   # LaunchAgent; or run `ses away` in foreground
-
-# Back home: kill switch
-ses away off
-
-# Admin: monthly license right-sizing
-ses fleet report --since 2026-05-01
+# then, on each machine
+ses share login --url https://share.example.com --token <SHARE_BEARER>
 ```
 
-#### Guardrails (read this before enrolling your company)
+| Env | Required | Default | Purpose |
+|---|---|---|---|
+| `SHARE_BEARER` | yes | | Token the CLI sends to upload and revoke |
+| `SHARE_PUBLIC_URL` | yes | | External base URL used in share links |
+| `SHARE_DATA_DIR` | no | `/data/shares` (container), `./data/shares` (local) | Storage directory |
+| `SHARE_ADDR` | no | `:8080` | Listen address |
+| `SHARE_SWEEP_INTERVAL` | no | `15m` | How often expired shares are deleted |
+| `SHARE_MAX_BODY_BYTES` | no | `10485760` | Upload size limit (10 MB) |
 
-- **Compliance**: enterprise seats are per-person; pooling credentials
-  violates the license terms. The worker therefore runs *only* on the
-  seat-holder's own machine, under their own `~/.claude` login and their own
-  git credentials. Nothing is proxied, no keys leave the machine.
-- **Standing consent, narrowly scoped**: the worker claims nothing unless the
-  owner configured an explicit repo allowlist; it stays inside a daily
-  weighted-token cap and optional time windows, and every run uses
-  `--permission-mode acceptEdits` with a configurable `--allowedTools` set —
-  never `--dangerously-skip-permissions`.
-- **Three kill switches**: local (`ses away off` writes a STOP file), remote
-  per-task (`ses fleet cancel`, delivered at the next lease renewal), and
-  server-side per-seat (admin disables the API key).
-- **Dual audit**: the coordinator records every task event
-  (enqueued/claimed/done/failed, by whom, from which host); the worker keeps
-  its own append-only `~/.ses/worker/audit.jsonl` so the seat owner can
-  always see what ran under their account.
-- **Budget enforcement is live, not after-the-fact**: the worker parses
-  Claude Code's stream-json output and SIGTERMs the run the moment the
-  weighted-token or turn budget is crossed. Weighted tokens =
-  `input + output + cache_write + cache_read/10`.
+Runs on [deploio](https://deplo.io) or any container platform: push the
+image, set the environment variables, mount a persistent volume at `/data`.
+A nightly volume snapshot is enough backup.
 
-#### Running the fleet coordinator
+### Self-hosting the fleet coordinator
 
 ```bash
-# Local run
-FLEET_ADMIN_TOKEN=$(openssl rand -hex 24) \
-FLEET_DB=./data/fleet.db \
-go run ./cmd/fleet-server
-
-# Container image
 docker build -f cmd/fleet-server/Dockerfile -t ses-fleet-server .
 docker run -p 8081:8081 -v fleet-data:/data -e FLEET_ADMIN_TOKEN=… ses-fleet-server
 ```
 
-Provisioning a seat (admin):
+Add a seat (the API key is returned once; send it over a secure channel):
 
 ```bash
 curl -X POST -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
   -d '{"email":"sam@example.com","weekly_budget_tokens":300000000}' \
   https://fleet.internal.example/v1/admin/users
-# → returns the api_key exactly once; send it to Sam over a secure channel.
-# Sam runs: ses fleet login --url https://fleet.internal.example --key <key>
 
-# Rotate or disable later:
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
-  -d '{"rotate_key":true}'  …/v1/admin/users/sam@example.com
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
-  -d '{"disabled":true}'    …/v1/admin/users/sam@example.com
+# rotate or disable later
+curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"rotate_key":true}' …/v1/admin/users/sam@example.com
+curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"disabled":true}'   …/v1/admin/users/sam@example.com
 ```
 
-`weekly_budget_tokens` is the v1 capacity model: seat rate limits aren't
-exposed by the CLIs, so the admin sets an approximate weekly weighted-token
-budget per seat and the board shows `budget − rolling 7-day usage`. The
-heartbeat already carries raw per-day numbers, so a better budget source
-(OTel metrics, usage APIs) can replace the math without protocol changes.
+Capacity is approximate: the CLIs don't expose seat rate limits, so the admin
+sets a weekly token budget per seat and the board shows budget minus the last
+7 days' usage. `ses fleet report --since <date>` summarizes usage for license
+planning. Run the coordinator on an internal network or behind TLS and VPN:
+task prompts can reference internal code.
 
-Deploy the coordinator on the same trust footing as the share server
-(internal network or TLS + VPN): task prompts may reference internal code.
+### Building from source
 
-## Storage
-
-- **Index**: SQLite database at `~/.ses/index.db` (configurable via `--db`)
-- **Transcripts**: Referenced from original locations, not copied
-- **Incremental scan**: Only re-parses changed files (by mtime + size)
-- **Full rescan**: `ses scan --full` rebuilds the entire index
-- **Daemon log**: `~/.ses/watch.log` when running as a LaunchAgent
-- **Menu log**: `~/.ses/menu.log` when running as a LaunchAgent
-
-The database is mostly a cache: delete it and `ses scan` rebuilds everything from the source files still on disk. Sessions whose transcripts the tools have since deleted (Claude Code, Codex and the desktop app all prune old ones) exist only in the index, so deleting it loses them.
-
-## Architecture
-
-```
-ses/
-  cmd/
-    ses/main.go         # CLI entry point
-    ses-menu/main.go    # Menu bar app entry point
-    share-server/       # HTTP service hosting expiring share links (Dockerfile)
-    fleet-server/       # Team coordinator: capacity board + task queue (Dockerfile)
-    scan.go             # Import sessions
-    list.go             # Browse with filters
-    show.go             # Session details
-    search.go           # Full-text search
-    tag.go              # Session tagging
-    resume.go           # Context generation + inject + chain
-    watch.go            # File watcher + daemon management
-    stats.go            # Analytics dashboard
-    diff.go             # Git diff integration
-    link.go             # Session chaining
-    menu.go             # Menu bar launcher + LaunchAgent
-    share.go            # ses share (snapshot upload + preview)
-    handoff.go          # ses handoff (single-use claim link for mid-session handoff)
-    resume_from.go      # ses resume --from <url> (claim a handoff)
-    paste.go            # ses paste + ses pastes (recover big user pastes)
-    fleet.go            # ses fleet login/board/enqueue/tasks/cancel/report
-    away.go             # ses away — opt-in capacity worker + LaunchAgent
-  internal/
-    db/                 # SQLite + FTS5 schema, queries, stats, links, token usage
-    scanner/            # Claude Code, Codex CLI + Cowork parsers (incl. token telemetry)
-    pricing/            # API list-price table for the stats cost estimate
-    fleet/              # Coordinator: store, HTTP API, capacity math
-    fleetclient/        # CLI-side client + usage heartbeats
-    worker/             # Worker: policy, poll loop, headless runner, audit
-    model/              # Unified session data types
-    resume/             # Context blob generator (full + brief for chains)
-    redact/             # Pre-share transcript scrubbing (paths, secrets, creds)
-    shape/              # Heuristic paste classifier (json, log, xml, yaml, text)
-    shareserver/        # HTTP handlers, storage, HTML template for the share service
-    display/            # Terminal formatting + stats dashboard
-    tray/               # Menu bar app (macOS, robot icon)
-    gitutil/            # Git diff/log utilities
+```bash
+git clone https://github.com/timae/ses.git && cd ses
+go build -o ses ./cmd/ses
+CGO_ENABLED=1 go build -o ses-menu ./cmd/ses-menu   # menu bar app: macOS, Xcode CLI tools
+go test ./...
 ```
 
-Built with:
-- [cobra](https://github.com/spf13/cobra) — CLI framework
-- [modernc.org/sqlite](https://modernc.org/sqlite) — Pure Go SQLite (no CGo)
-- [fatih/color](https://github.com/fatih/color) — Terminal colors
-- [fsnotify](https://github.com/fsnotify/fsnotify) — File system watcher
-- [menuet](https://github.com/caseymrm/menuet) — macOS menu bar (CGo)
+```
+cmd/
+  ses/, ses-menu/          CLI and menu bar entry points
+  share-server/            share link service (Dockerfile)
+  fleet-server/            fleet coordinator (Dockerfile)
+  *.go                     one file per command
+internal/
+  scanner/                 Claude Code, Codex and Cowork parsers (incl. token usage)
+  db/                      SQLite + FTS5 index, stats, links, usage
+  pricing/                 API list prices for the cost estimate
+  resume/                  briefing generator
+  redact/                  scrubbing for share and handoff
+  shape/                   paste type detection
+  display/, picker/, tray/ terminal output, picker, menu bar
+  shareserver/             share server handlers and storage
+  fleet/, fleetclient/,
+  worker/                  fleet coordinator, client, opt-in worker
+  gitutil/, model/         git helpers, shared types
+```
+
+Built with [cobra](https://github.com/spf13/cobra),
+[modernc.org/sqlite](https://modernc.org/sqlite) (pure Go, no CGo),
+[fsnotify](https://github.com/fsnotify/fsnotify),
+[bubbletea](https://github.com/charmbracelet/bubbletea) and
+[menuet](https://github.com/caseymrm/menuet).
 
 ## License
 
