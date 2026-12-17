@@ -1,6 +1,6 @@
 # ses — AI Session Manager
 
-A CLI tool that captures, indexes, and resumes abandoned Claude Code and OpenAI Codex sessions. Never lose context from an interrupted AI coding session again.
+A CLI tool that captures, indexes, and resumes abandoned Claude Code, OpenAI Codex, and Claude desktop (Cowork) sessions. Never lose context from an interrupted AI coding session again.
 
 ## Problem
 
@@ -38,7 +38,7 @@ CGO_ENABLED=1 go build -o ses-menu ./cmd/ses-menu
 ## Quick Start
 
 ```bash
-# 1. Import all sessions from ~/.claude/ and ~/.codex/
+# 1. Import all sessions from ~/.claude/, ~/.codex/ and the Claude desktop app
 ses scan
 
 # 2. Install the background daemon (recommended — never run scan again)
@@ -57,7 +57,7 @@ ses resume a3f2 --inject
 
 | Command | Description |
 |---|---|
-| `ses scan [--full]` | Import sessions from `~/.claude/` and `~/.codex/` into a local SQLite index |
+| `ses scan [--full]` | Import sessions from `~/.claude/`, `~/.codex/` and Claude desktop Cowork into a local SQLite index |
 | `ses list [flags]` | Browse sessions with filters (`--since`, `--until`, `--project`, `--source`, `--tag`, `--limit`) |
 | `ses show <id>` | Display session details: metadata, conversation summary, files touched, linked sessions |
 | `ses search <query>` | Full-text search (FTS5) across session content |
@@ -109,7 +109,7 @@ ses resume a3f2 --chain --inject
 | `ses watch --uninstall` | Remove the LaunchAgent |
 | `ses watch --status` | Check if the daemon is running |
 
-The daemon monitors `~/.claude/projects/` and `~/.codex/sessions/` for new or modified transcript files. When a session ends (or while it's in progress), the index is updated automatically. No more manual `ses scan`.
+The daemon monitors `~/.claude/projects/` and `~/.codex/sessions/` for new or modified transcript files. When a session ends (or while it's in progress), the index is updated automatically. Claude desktop Cowork sessions are checked every 5 minutes instead of watched (that folder holds thousands of directories). No more manual `ses scan`.
 
 ```bash
 $ ses watch --install
@@ -156,7 +156,7 @@ ses menu --install
 ### Stats (Analytics Dashboard)
 
 ```bash
-ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex]
+ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex|cowork]
 ```
 
 ```
@@ -165,44 +165,80 @@ ses stats [--since DATE] [--until DATE] [--project PATH] [--source claude|codex]
 ╠══════════════════════════════════════════╣
 ║ Total sessions                       142 ║
 ║ This week                             18 ║
-║ Avg duration                     1h 34m ║
+║ Median duration                   1h 34m ║
 ║ Avg messages/session                  36 ║
-║ Total tool calls                   4,291 ║
+║ Total tool calls                    4291 ║
 ╠══════════════════════════════════════════╣
 ║                BY SOURCE                 ║
 ║                                          ║
-║   claude                       98  (69%) ║
-║   codex                        44  (31%) ║
+║   claude                       82  (57%) ║
+║   codex                        36  (25%) ║
+║   cowork                       24  (16%) ║
 ╠══════════════════════════════════════════╣
 ║                 BY MODEL                 ║
 ║                                          ║
-║   claude-opus-4-6                     52 ║
-║   claude-sonnet-4-6                   46 ║
-║   openai                              44 ║
+║   claude-opus-5-5                     61 ║
+║   claude-sonnet-5-5                   45 ║
+║   gpt-6.3-astra                       36 ║
 ╠══════════════════════════════════════════╣
 ║               TOP PROJECTS               ║
 ║                                          ║
 ║   ~/projects/webapp                   38 ║
 ║   ~/projects/api-server               27 ║
 ║   ~/projects/mobile-app               19 ║
-║   ~/projects/infra                    14 ║
-║   ~/projects/docs                      9 ║
 ╠══════════════════════════════════════════╣
 ║          ACTIVITY (last 7 days)          ║
 ║                                          ║
 ║  Mon 03/24  ████████████  6              ║
 ║  Tue 03/25  ██████░░░░░░  3              ║
-║  Wed 03/26  ████████████  6              ║
-║  Thu 03/27  ████░░░░░░░░  2              ║
-║  Fri 03/28  ░░░░░░░░░░░░  0              ║
-║  Sat 03/29  ██░░░░░░░░░░  1              ║
-║ *Sun 03/30  ░░░░░░░░░░░░  0              ║
+║  ...                                     ║
+╠══════════════════════════════════════════╣
+║                  TOKENS                  ║
+║                                          ║
+║   Input                           210.4k ║
+║   Output                            2.9M ║
+║   Cache write                      14.2M ║
+║   Cache read                      402.7M ║
+║   Cache hit rate                     96% ║
+║   Total                           420.0M ║
+║   API calls                         2210 ║
+║                                          ║
+║   By model               in+out   ~API $ ║
+║     claude-opus-5-5        2.1M     $262 ║
+║     claude-sonnet-5-5    712.0k   $24.15 ║
+║     gpt-6.3-astra        310.2k        - ║
+║                                          ║
+║   Est. API cost                     $286 ║
+║   (unpriced tokens)                11.4M ║
+║   list prices as of           2026-11-03 ║
+╠══════════════════════════════════════════╣
+║           TOKENS (last 7 days)           ║
+║                                          ║
+║  Mon 03/24  ████████████  58.1M          ║
+║  Tue 03/25  ████░░░░░░░░  19.0M          ║
+║  ...                                     ║
 ╠══════════════════════════════════════════╣
 ║               TOP TAGS                   ║
 ║                                          ║
 ║  #bug (12)  #refactor (8)  #deploy (5)   ║
 ╚══════════════════════════════════════════╝
 ```
+
+Token figures come from the per-response `usage` that Claude Code, Cowork and
+Codex write into their transcripts. Every section honours the filters, except
+the session-count activity chart, which always covers all sessions.
+
+- **Median duration** is first-to-last message time. It's a median because a
+  session resumed days later has a multi-day span that would swamp an average.
+- **Est. API cost** prices each model's tokens at Anthropic's published API
+  list prices (`internal/pricing`, dated in the output). On subscription seats
+  nothing is billed per token: read it as an API-equivalent yardstick, not an
+  invoice. Cache writes are priced at the 1-hour rate (2x input), which is
+  what Claude Code uses. Non-Claude models are shown with `-` and counted
+  under "unpriced tokens".
+- **Coverage:** tokens only exist for transcripts that were still on disk when
+  `ses` first parsed them. Claude Code, Codex and the desktop app delete old
+  transcripts, so run the daemon (`ses watch --install`) to keep history.
 
 ### Diff (Git Changes)
 
@@ -536,7 +572,18 @@ From **Codex CLI** (`~/.codex/`):
 - Session metadata (UUID, working directory, git branch/commit)
 - User prompts and agent responses
 - Function calls (commands executed)
-- Model provider info
+- Model used (e.g. `gpt-6.3-astra`) and per-response token usage
+
+From the **Claude desktop app**
+(`~/Library/Application Support/Claude/local-agent-mode-sessions/`, override with `ses scan --cowork-home`):
+- **Cowork** sessions, indexed as source `cowork`. Their transcripts are in
+  Claude Code format, so everything above applies, including token usage.
+  The project is the folder you selected in Cowork, or `cowork` if none.
+- **Code** tab sessions already live in `~/.claude/` and are indexed as `claude`.
+- **Chat** tab conversations are stored only on Anthropic's servers and can't be indexed.
+
+Claude Code transcripts also carry per-message token usage (deduplicated by
+message id), which feeds `ses stats`.
 
 ## Resume Output
 
@@ -697,7 +744,7 @@ Deploy the coordinator on the same trust footing as the share server
 - **Daemon log**: `~/.ses/watch.log` when running as a LaunchAgent
 - **Menu log**: `~/.ses/menu.log` when running as a LaunchAgent
 
-The database is a disposable cache — delete it and `ses scan` rebuilds everything from source files.
+The database is mostly a cache: delete it and `ses scan` rebuilds everything from the source files still on disk. Sessions whose transcripts the tools have since deleted (Claude Code, Codex and the desktop app all prune old ones) exist only in the index, so deleting it loses them.
 
 ## Architecture
 
@@ -727,7 +774,8 @@ ses/
     away.go             # ses away — opt-in capacity worker + LaunchAgent
   internal/
     db/                 # SQLite + FTS5 schema, queries, stats, links, token usage
-    scanner/            # Claude Code + Codex CLI parsers (incl. token telemetry)
+    scanner/            # Claude Code, Codex CLI + Cowork parsers (incl. token telemetry)
+    pricing/            # API list-price table for the stats cost estimate
     fleet/              # Coordinator: store, HTTP API, capacity math
     fleetclient/        # CLI-side client + usage heartbeats
     worker/             # Worker: policy, poll loop, headless runner, audit
