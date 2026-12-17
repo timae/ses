@@ -111,11 +111,54 @@ func StatsDashboard(s *db.Stats) {
 			hitPct := s.Tokens.CacheReadTokens * 100 / cacheable
 			fieldBox(w, "  Cache hit rate", fmt.Sprintf("%d%%", hitPct))
 		}
-		for name, t := range s.TokensByModel {
-			if len(name) > 24 {
-				name = name[:24]
+		total := s.Tokens.InputTokens + s.Tokens.OutputTokens +
+			s.Tokens.CacheCreationTokens + s.Tokens.CacheReadTokens
+		fieldBox(w, "  Total", formatTokens(total))
+		fieldBox(w, "  API calls", fmt.Sprintf("%d", s.Tokens.APICalls))
+
+		if len(s.TokensByModel) > 0 {
+			fmt.Println("║" + strings.Repeat(" ", w) + "║")
+			fieldBox(w, "  By model", "in+out")
+			for _, m := range s.TokensByModel {
+				name := m.Model
+				if len(name) > 24 {
+					name = name[:24]
+				}
+				fieldBox(w, "    "+name, formatTokens(m.InputTokens+m.OutputTokens))
 			}
-			fieldBox(w, "  "+name, formatTokens(t.InputTokens+t.OutputTokens))
+		}
+	}
+
+	// Token usage per day (all tokens incl. cache, last 7 days)
+	if len(s.TokensByDay) > 0 {
+		byDay := make(map[string]int64, len(s.TokensByDay))
+		var maxTok int64
+		for _, d := range s.TokensByDay {
+			t := d.InputTokens + d.OutputTokens + d.CacheCreationTokens + d.CacheReadTokens
+			byDay[d.Day] = t
+			if t > maxTok {
+				maxTok = t
+			}
+		}
+		fmt.Println("╠" + line + "╣")
+		centerBox(w, "TOKENS (last 7 days)", false)
+		fmt.Println("║" + strings.Repeat(" ", w) + "║")
+		barWidth := 12
+		for i := 6; i >= 0; i-- {
+			day := time.Now().AddDate(0, 0, -i)
+			t := byDay[day.Format("2006-01-02")]
+			filled := 0
+			if maxTok > 0 {
+				filled = int(t * int64(barWidth) / maxTok)
+			}
+			bar := strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled)
+			marker := " "
+			if i == 0 {
+				marker = "*"
+			}
+			content := fmt.Sprintf(" %s%s %s  %s  %s",
+				marker, day.Format("Mon"), day.Format("01/02"), bar, formatTokens(t))
+			fmt.Fprintf(os.Stdout, "║%s║\n", padRightRunes(content, w))
 		}
 	}
 

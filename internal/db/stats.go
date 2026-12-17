@@ -18,8 +18,13 @@ type Stats struct {
 	DailyActivity  []DayCount
 
 	Tokens        TokenTotals
-	TokensByModel map[string]TokenTotals
-	TokensByDay   []DailyUsage // last 7 days
+	TokensByModel []ModelTokens // sorted by input+output, descending
+	TokensByDay   []DailyUsage  // last 7 days
+}
+
+type ModelTokens struct {
+	Model string
+	TokenTotals
 }
 
 type CountEntry struct {
@@ -148,7 +153,6 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 			&s.Tokens.CacheCreationTokens, &s.Tokens.CacheReadTokens, &s.Tokens.APICalls)
 
 	// Tokens by model
-	s.TokensByModel = make(map[string]TokenTotals)
 	rows, err = db.conn.Query(fmt.Sprintf(`
 		SELECT u.model, SUM(u.input_tokens), SUM(u.output_tokens),
 			SUM(u.cache_creation_tokens), SUM(u.cache_read_tokens), SUM(u.api_calls)
@@ -157,20 +161,37 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var name string
-			var t TokenTotals
-			rows.Scan(&name, &t.InputTokens, &t.OutputTokens,
-				&t.CacheCreationTokens, &t.CacheReadTokens, &t.APICalls)
-			if name == "" {
-				name = "(unknown)"
+			var m ModelTokens
+			rows.Scan(&m.Model, &m.InputTokens, &m.OutputTokens,
+				&m.CacheCreationTokens, &m.CacheReadTokens, &m.APICalls)
+			if m.Model == "" {
+				m.Model = "(unknown)"
 			}
-			s.TokensByModel[name] = t
+			s.TokensByModel = append(s.TokensByModel, m)
 		}
 	}
 
-	// Tokens per day (last 7 days)
+	// Tokens per day (last 7 days, filter-aware via join to sessions)
 	weekStart := time.Now().AddDate(0, 0, -6).Format("2006-01-02")
-	s.TokensByDay, _ = db.UsageByDay(weekStart, "")
+	dayWhere := "WHERE u.day >= ?"
+	if where != "" {
+		dayWhere = where + " AND u.day >= ?"
+	}
+	rows, err = db.conn.Query(fmt.Sprintf(`
+		SELECT u.day, SUM(u.input_tokens), SUM(u.output_tokens),
+			SUM(u.cache_creation_tokens), SUM(u.cache_read_tokens),
+			SUM(u.api_calls), COUNT(DISTINCT u.session_id)
+		FROM session_usage_daily u JOIN sessions ON sessions.id = u.session_id %s
+		GROUP BY u.day ORDER BY u.day`, dayWhere), append(append([]any{}, args...), weekStart)...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var d DailyUsage
+			rows.Scan(&d.Day, &d.InputTokens, &d.OutputTokens,
+				&d.CacheCreationTokens, &d.CacheReadTokens, &d.APICalls, &d.Sessions)
+			s.TokensByDay = append(s.TokensByDay, d)
+		}
+	}
 
 	// Daily activity (last 7 days)
 	for i := 6; i >= 0; i-- {
