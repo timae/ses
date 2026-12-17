@@ -26,6 +26,17 @@ type Policy struct {
 	Workdir            string   `json:"workdir"`
 	PollSeconds        int      `json:"poll_seconds"`
 	LeaseSeconds       int64    `json:"lease_seconds"`
+	// Until, if set (RFC 3339), is when away mode ends by itself.
+	Until string `json:"until,omitempty"`
+}
+
+// Expired reports whether a set Until time has passed.
+func (p Policy) Expired(now time.Time) bool {
+	if p.Until == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, p.Until)
+	return err == nil && !now.Before(t)
 }
 
 func DefaultPolicy() Policy {

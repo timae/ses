@@ -14,13 +14,18 @@ import (
 
 var fleetCmd = &cobra.Command{
 	Use:   "fleet",
-	Short: "Team capacity board and task queue",
-	Long: `Commands for the fleet coordinator: see who has token headroom,
-enqueue background tasks, and track their progress.
+	Short: "Share work across your team's idle machines (experimental)",
+	Long: `Fleet lets teammates hand tasks to each other's idle machines.
 
-Tasks are executed by teammates' opt-in workers (see 'ses away') on their
-own machines under their own credentials — capacity is shared by moving
-work to idle seats, never by sharing accounts.`,
+  ses fleet init <url>       once, after deploying the coordinator (admin)
+  ses fleet invite <email>   prints a join command for a teammate (admin)
+  ses fleet join <link>      join with the link from your invite
+  ses ask "…"                hand off a task from inside a repo
+  ses away / ses back        lend this machine while you're out
+  ses fleet                  overview: who's away, how your requests are doing
+
+Tasks run on the volunteer's machine under their own login; credentials
+never leave a machine.`,
 }
 
 // --- login -------------------------------------------------------------------
@@ -260,8 +265,14 @@ var fleetTaskCmd = &cobra.Command{
 			printField("Tokens used", fmtTokenCount(t.TokensUsed))
 		}
 		printField("Error", t.Error)
+		if t.Context != "" {
+			printField("Context", fmt.Sprintf("attached (%d bytes, redacted)", len(t.Context)))
+		}
 		if t.Prompt != "" {
 			fmt.Printf("\n%s\n%s\n", bold("Prompt"), t.Prompt)
+		}
+		if t.Summary != "" {
+			fmt.Printf("\n%s\n%s\n", bold("Result"), t.Summary)
 		}
 		if len(d.Events) > 0 {
 			fmt.Printf("\n%s\n", bold("Events"))
