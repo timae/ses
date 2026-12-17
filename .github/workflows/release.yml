@@ -22,8 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      # Outside the checkout: files in the work tree make Go stamp "+dirty".
-      DIST: ${{ runner.temp }}/dist
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,6 +34,9 @@ jobs:
       - name: build
         run: |
           set -euo pipefail
+          # Outside the checkout: files in the work tree make Go stamp "+dirty".
+          DIST="$RUNNER_TEMP/dist"
+          echo "DIST=$DIST" >> "$GITHUB_ENV"
           mkdir -p "$DIST"
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             os=${target%/*}; arch=${target#*/}
