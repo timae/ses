@@ -36,8 +36,8 @@ var scanCmd = &cobra.Command{
 		}
 
 		full := scanFull
-		backfill, _ := store.GetMeta("token_backfill")
-		if backfill == "pending" {
+		backfill := tokenBackfillPending()
+		if backfill {
 			fmt.Println("Re-parsing all transcripts once to backfill token usage…")
 			full = true
 		}
@@ -47,13 +47,41 @@ var scanCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if backfill == "pending" {
+		if backfill {
 			store.SetMeta("token_backfill", "done")
 		}
 
 		fmt.Printf("Scan complete: %d new, %d updated\n", newCount, updatedCount)
 		return nil
 	},
+}
+
+// tokenBackfillPending reports whether an upgrade asked for every transcript
+// to be re-read once (set by a schema migration, cleared after a full scan).
+func tokenBackfillPending() bool {
+	v, _ := store.GetMeta("token_backfill")
+	return v == "pending"
+}
+
+// defaultScanners returns scanners for every source present at its default location.
+func defaultScanners() []scanner.Scanner {
+	home, _ := os.UserHomeDir()
+	var out []scanner.Scanner
+	if dir := filepath.Join(home, ".claude"); dirExists(dir) {
+		out = append(out, scanner.NewClaudeScanner(dir))
+	}
+	if dir := filepath.Join(home, ".codex"); dirExists(dir) {
+		out = append(out, scanner.NewCodexScanner(dir))
+	}
+	if dir := filepath.Join(home, "Library", "Application Support", "Claude", "local-agent-mode-sessions"); dirExists(dir) {
+		out = append(out, scanner.NewCoworkScanner(dir))
+	}
+	return out
+}
+
+func dirExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 func init() {

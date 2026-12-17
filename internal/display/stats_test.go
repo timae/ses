@@ -86,3 +86,28 @@ func TestFormatTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsDashboardExplainsMissingTokens(t *testing.T) {
+	color.NoColor = true
+	for _, tc := range []struct {
+		pending bool
+		want    string
+	}{
+		{true, "ses scan"},
+		{false, "No token data"},
+	} {
+		out := captureStdout(t, func() {
+			StatsDashboard(&db.Stats{Total: 1, TokenBackfillPending: tc.pending})
+		})
+		if !strings.Contains(out, "TOKENS") || !strings.Contains(out, tc.want) {
+			t.Errorf("pending=%v: output missing TOKENS / %q:\n%s", tc.pending, tc.want, out)
+		}
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		w := utf8.RuneCountInString(lines[0])
+		for i, l := range lines {
+			if utf8.RuneCountInString(l) != w {
+				t.Errorf("pending=%v: line %d misaligned: %q", tc.pending, i, l)
+			}
+		}
+	}
+}

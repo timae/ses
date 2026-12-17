@@ -90,6 +90,22 @@ func runWatcher() error {
 		return fmt.Errorf("no session directories found to watch")
 	}
 
+	// After an upgrade that needs every transcript re-read (e.g. to add token
+	// usage), do it here so users who rely on the daemon never have to run
+	// `ses scan` by hand.
+	if tokenBackfillPending() {
+		if !watchQuiet {
+			fmt.Println("Re-parsing all transcripts once to backfill token usage…")
+		}
+		n, u, err := scanner.NewOrchestrator(store, defaultScanners()...).Scan(true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "backfill: %v\n", err)
+		} else {
+			store.SetMeta("token_backfill", "done")
+			fmt.Printf("backfill: %d new, %d re-read\n", n, u)
+		}
+	}
+
 	if !watchQuiet {
 		color.New(color.FgCyan).Println("Watching for new sessions... (Ctrl+C to stop)")
 	}
