@@ -18,9 +18,9 @@ import (
 // may work on, how many tokens per day it may burn, and when.
 type Policy struct {
 	Enabled            bool     `json:"enabled"`
-	ReposAllowed       []string `json:"repos_allowed"`        // URL prefixes; empty = claim nothing
-	MaxTokensPerDay    int64    `json:"max_tokens_per_day"`   // weighted tokens the worker may spend per local day
-	Windows            []string `json:"windows"`              // e.g. "Sat 00:00-24:00", "Mon-Fri 19:00-07:00"; empty = always
+	ReposAllowed       []string `json:"repos_allowed"`      // URL prefixes; empty = claim nothing
+	MaxTokensPerDay    int64    `json:"max_tokens_per_day"` // weighted tokens the worker may spend per local day
+	Windows            []string `json:"windows"`            // e.g. "Sat 00:00-24:00", "Mon-Fri 19:00-07:00"; empty = always
 	TaskTimeoutMinutes int      `json:"task_timeout_minutes"`
 	AllowedTools       string   `json:"allowed_tools"`
 	Workdir            string   `json:"workdir"`

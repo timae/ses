@@ -19,13 +19,13 @@ var (
 )
 
 type Model struct {
-	sessions   []model.Session
-	filtered   []model.Session
-	cursor     int
-	search     textinput.Model
-	selected   *model.Session
-	cancelled  bool
-	height     int
+	sessions  []model.Session
+	filtered  []model.Session
+	cursor    int
+	search    textinput.Model
+	selected  *model.Session
+	cancelled bool
+	height    int
 }
 
 func New(sessions []model.Session) Model {
