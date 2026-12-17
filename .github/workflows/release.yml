@@ -1,0 +1,67 @@
+name: release
+
+# Builds ses, fleet-server and share-server for macOS and Linux and attaches
+# them to the GitHub release. `ses update` downloads these when ses wasn't
+# installed with Go. Runs when a release is published, or by hand for an
+# existing tag.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build, e.g. v1.0.1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          fetch-depth: 0 # tags, so Go stamps the binaries with the release version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: build
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            dir=$(mktemp -d)
+            for bin in ses fleet-server share-server; do
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+                go build -trimpath -ldflags="-s -w" -o "$dir/$bin" "./cmd/$bin"
+            done
+            cp README.md "$dir/"
+            # Name the members (not "."), so `tar -xz ses` finds "ses", not "./ses".
+            tar -czf "dist/ses_${os}_${arch}.tar.gz" -C "$dir" ses fleet-server share-server README.md
+          done
+          (cd dist && sha256sum *.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: check the version stamp
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          tar -xzf "dist/ses_linux_amd64.tar.gz" -C "$dir"
+          got=$("$dir/ses" --version)
+          echo "$got"
+          if [ "$got" != "ses version ${TAG}" ]; then
+            echo "expected 'ses version ${TAG}'; ses update would misjudge this build" >&2
+            exit 1
+          fi
+
+      - name: upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber

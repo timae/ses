@@ -74,13 +74,25 @@ func runUpdate() error {
 		}
 	}
 
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return fmt.Errorf("the Go toolchain is needed to update ses (https://go.dev/dl), then re-run ses update")
+	// Update the way ses was installed: with go install if this binary lives
+	// in Go's install dir, otherwise from the release download.
+	goBin, _ := exec.LookPath("go")
+	fromRelease := goBin == "" || selfPath() == "" || filepath.Dir(selfPath()) != goInstallDir(goBin)
+	if fromRelease && updateChannel == "main" {
+		if goBin == "" {
+			return fmt.Errorf("the main channel builds from source and needs Go (https://go.dev/dl); releases update without it")
+		}
+		fromRelease = false
 	}
 
 	current := buildVersion()
-	latest, err := resolveVersion(goBin, updateChannel)
+	var latest string
+	var err error
+	if fromRelease {
+		latest, err = latestReleaseTag()
+	} else {
+		latest, err = resolveVersion(goBin, updateChannel)
+	}
 	if err != nil {
 		return err
 	}
@@ -108,6 +120,14 @@ func runUpdate() error {
 	}
 
 	logf("Updating ses %s → %s …\n", current, latest)
+	if fromRelease {
+		if err := installRelease(latest, selfPath()); err != nil {
+			return err
+		}
+		restartAgents(logf)
+		reportUpdated(current, latest)
+		return nil
+	}
 	if out, err := goInstall(goBin, "cmd/ses", latest, false); err != nil {
 		return fmt.Errorf("go install failed: %v\n%s", err, out)
 	}
@@ -132,23 +152,9 @@ func runUpdate() error {
 		}
 	}
 
-	// Running agents keep the old binary in memory; restart the loaded ones.
-	for _, label := range []string{launchAgentLabel, menuAgentLabel, awayAgentLabel} {
-		if noRestart {
-			break
-		}
-		if agentLoaded(label) {
-			if err := exec.Command("launchctl", "kickstart", "-k", serviceTarget(label)).Run(); err == nil {
-				logf("Restarted %s.\n", label)
-			}
-		}
-	}
+	restartAgents(logf)
 
-	if updateQuiet {
-		fmt.Printf("updated ses %s → %s\n", current, latest) // one line for the log
-	} else {
-		color.New(color.FgGreen).Printf("ses is now %s.\n", latest)
-	}
+	reportUpdated(current, latest)
 	return nil
 }
 
@@ -161,6 +167,40 @@ func isNewer(candidate, current string) bool {
 		return false
 	}
 	return semver.Compare(candidate, current) > 0
+}
+
+// selfPath is the real path of the running ses binary ("" if unknown).
+func selfPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return exe
+}
+
+// restartAgents restarts loaded LaunchAgents: they keep the old binary in memory.
+func restartAgents(logf func(string, ...any)) {
+	if noRestart || runtime.GOOS != "darwin" {
+		return
+	}
+	for _, label := range []string{launchAgentLabel, menuAgentLabel, awayAgentLabel} {
+		if agentLoaded(label) {
+			if err := exec.Command("launchctl", "kickstart", "-k", serviceTarget(label)).Run(); err == nil {
+				logf("Restarted %s.\n", label)
+			}
+		}
+	}
+}
+
+func reportUpdated(current, latest string) {
+	if updateQuiet {
+		fmt.Printf("updated ses %s → %s\n", current, latest) // one line for the log
+		return
+	}
+	color.New(color.FgGreen).Printf("ses is now %s.\n", latest)
 }
 
 // resolveVersion asks the module proxy which version a channel points at.
@@ -248,12 +288,12 @@ func scheduleUpdates(when string) error {
 	if err != nil {
 		return fmt.Errorf("finding ses binary: %w", err)
 	}
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return fmt.Errorf("the Go toolchain is needed for automatic updates (https://go.dev/dl)")
+	// launchd starts jobs with a minimal PATH; include the go toolchain if
+	// there is one (installs from a release download don't need it).
+	path := "/usr/bin:/bin:/usr/sbin:/sbin"
+	if goBin, err := exec.LookPath("go"); err == nil {
+		path = filepath.Dir(goBin) + ":" + path
 	}
-	// launchd starts jobs with a minimal PATH; give it the go toolchain.
-	path := filepath.Dir(goBin) + ":/usr/bin:/bin:/usr/sbin:/sbin"
 
 	home, _ := os.UserHomeDir()
 	logPath := filepath.Join(home, ".ses", "update.log")
