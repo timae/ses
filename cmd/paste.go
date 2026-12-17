@@ -288,7 +288,7 @@ func init() {
 	pastesCmd.Flags().StringVar(&pastesSince, "since", "", "show pastes from sessions after date (YYYY-MM-DD)")
 	pastesCmd.Flags().StringVar(&pastesUntil, "until", "", "show pastes from sessions before date (YYYY-MM-DD)")
 	pastesCmd.Flags().StringVar(&pastesProject, "project", "", "filter by project path (substring)")
-	pastesCmd.Flags().StringVar(&pastesSource, "source", "", "filter by source (claude|codex)")
+	pastesCmd.Flags().StringVar(&pastesSource, "source", "", "filter by source (claude|codex|cowork)")
 	pastesCmd.Flags().IntVar(&pastesLimit, "limit", 50, "max rows to show")
 	rootCmd.AddCommand(pastesCmd)
 }

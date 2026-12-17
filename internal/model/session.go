@@ -7,6 +7,7 @@ type Source string
 const (
 	SourceClaude Source = "claude"
 	SourceCodex  Source = "codex"
+	SourceCowork Source = "cowork" // Claude desktop app, Cowork mode
 )
 
 type Session struct {

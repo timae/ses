@@ -12,10 +12,11 @@ import (
 var scanFull bool
 var claudeHome string
 var codexHome string
+var coworkHome string
 
 var scanCmd = &cobra.Command{
 	Use:   "scan",
-	Short: "Import sessions from Claude Code and Codex CLI",
+	Short: "Import sessions from Claude Code, Codex CLI and Claude desktop (Cowork)",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var scanners []scanner.Scanner
 
@@ -26,8 +27,12 @@ var scanCmd = &cobra.Command{
 			scanners = append(scanners, scanner.NewCodexScanner(codexHome))
 		}
 
+		if _, err := os.Stat(coworkHome); err == nil {
+			scanners = append(scanners, scanner.NewCoworkScanner(coworkHome))
+		}
+
 		if len(scanners) == 0 {
-			return fmt.Errorf("no session sources found (checked %s, %s)", claudeHome, codexHome)
+			return fmt.Errorf("no session sources found (checked %s, %s, %s)", claudeHome, codexHome, coworkHome)
 		}
 
 		full := scanFull
@@ -56,5 +61,8 @@ func init() {
 	scanCmd.Flags().BoolVar(&scanFull, "full", false, "re-import all sessions (ignore cache)")
 	scanCmd.Flags().StringVar(&claudeHome, "claude-home", filepath.Join(home, ".claude"), "Claude Code data directory")
 	scanCmd.Flags().StringVar(&codexHome, "codex-home", filepath.Join(home, ".codex"), "Codex CLI data directory")
+	scanCmd.Flags().StringVar(&coworkHome, "cowork-home",
+		filepath.Join(home, "Library", "Application Support", "Claude", "local-agent-mode-sessions"),
+		"Claude desktop app Cowork sessions directory")
 	rootCmd.AddCommand(scanCmd)
 }

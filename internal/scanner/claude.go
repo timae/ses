@@ -12,7 +12,8 @@ import (
 )
 
 type ClaudeScanner struct {
-	Home        string // ~/.claude
+	Home        string       // ~/.claude
+	Source      model.Source // source tag for parsed sessions; SourceClaude by default
 	sessionMeta map[string]claudeSessionMeta
 	historyMap  map[string]claudeHistoryEntry
 }
@@ -20,6 +21,7 @@ type ClaudeScanner struct {
 func NewClaudeScanner(home string) *ClaudeScanner {
 	return &ClaudeScanner{
 		Home:        home,
+		Source:      model.SourceClaude,
 		sessionMeta: make(map[string]claudeSessionMeta),
 		historyMap:  make(map[string]claudeHistoryEntry),
 	}
@@ -131,7 +133,7 @@ func (s *ClaudeScanner) Discover() ([]SessionFile, error) {
 
 			files = append(files, SessionFile{
 				TranscriptPath: tp,
-				SourceType:     model.SourceClaude,
+				SourceType:     s.Source,
 				SourceID:       sessionID,
 				Mtime:          info.ModTime().Unix(),
 				Size:           info.Size(),
@@ -157,8 +159,8 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 	defer f.Close()
 
 	session := &model.Session{
-		ShortID:         ShortID(model.SourceClaude, sf.SourceID),
-		SourceType:      model.SourceClaude,
+		ShortID:         ShortID(s.Source, sf.SourceID),
+		SourceType:      s.Source,
 		SourceID:        sf.SourceID,
 		TranscriptPath:  sf.TranscriptPath,
 		TranscriptMtime: time.Unix(sf.Mtime, 0),

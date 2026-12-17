@@ -74,7 +74,7 @@ func init() {
 	listCmd.Flags().StringVar(&listSince, "since", "", "show sessions after date (YYYY-MM-DD)")
 	listCmd.Flags().StringVar(&listUntil, "until", "", "show sessions before date (YYYY-MM-DD)")
 	listCmd.Flags().StringVar(&listProject, "project", "", "filter by project path (substring)")
-	listCmd.Flags().StringVar(&listSource, "source", "", "filter by source (claude|codex)")
+	listCmd.Flags().StringVar(&listSource, "source", "", "filter by source (claude|codex|cowork)")
 	listCmd.Flags().StringVar(&listTag, "tag", "", "filter by tag")
 	listCmd.Flags().IntVar(&listLimit, "limit", 20, "max sessions to show")
 	listCmd.Flags().BoolVar(&listAll, "all", false, "show all sessions (no limit)")
