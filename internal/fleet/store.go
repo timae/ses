@@ -86,7 +86,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     result_share_url TEXT NOT NULL DEFAULT '',
     tokens_used      BIGINT NOT NULL DEFAULT 0,
     num_turns        BIGINT NOT NULL DEFAULT 0,
-    error            TEXT NOT NULL DEFAULT ''
+    error            TEXT NOT NULL DEFAULT '',
+    context          TEXT NOT NULL DEFAULT '',
+    summary          TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_claim ON tasks(status, priority, created_at);
 
@@ -99,7 +101,24 @@ CREATE TABLE IF NOT EXISTS task_events (
     detail  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
+
+CREATE TABLE IF NOT EXISTS invites (
+    code_hash  TEXT PRIMARY KEY,
+    email      TEXT NOT NULL,
+    is_admin   BIGINT NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at    TEXT
+);
 `
+
+// addedColumns lists columns added after the first release; CREATE TABLE IF
+// NOT EXISTS doesn't add them to existing databases, so Open does.
+var addedColumns = []struct{ table, column, def string }{
+	{"tasks", "context", "TEXT NOT NULL DEFAULT ''"},
+	{"tasks", "summary", "TEXT NOT NULL DEFAULT ''"},
+}
 
 type Store struct {
 	db     *sql.DB
@@ -149,10 +168,35 @@ func Open(cfg DatabaseConfig) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("applying schema: %w", err)
 	}
-	return &Store{db: db, driver: cfg.Driver}, nil
+	st := &Store{db: db, driver: cfg.Driver}
+	for _, c := range addedColumns {
+		if err := st.ensureColumn(c.table, c.column, c.def); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("adding %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return st, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// ensureColumn adds a column if it is missing. PostgreSQL has ADD COLUMN IF
+// NOT EXISTS; SQLite doesn't, so it checks pragma table_info first.
+func (s *Store) ensureColumn(table, column, def string) error {
+	if s.driver == DriverPostgres {
+		_, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", table, column, def))
+		return err
+	}
+	var n int
+	if err := s.db.QueryRow(fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('%s') WHERE name = ?", table), column).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := s.db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, def))
+	return err
+}
 
 // Query helpers: every statement goes through these so "?" placeholders are
 // rewritten for PostgreSQL.

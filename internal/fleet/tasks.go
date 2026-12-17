@@ -20,13 +20,16 @@ const (
 )
 
 type Task struct {
-	ID              string `json:"id"`
-	CreatedBy       string `json:"created_by"` // email
-	Title           string `json:"title"`
-	Prompt          string `json:"prompt,omitempty"`
-	RepoURL         string `json:"repo_url"`
-	BaseBranch      string `json:"base_branch"`
-	HandoffURL      string `json:"handoff_url,omitempty"`
+	ID         string `json:"id"`
+	CreatedBy  string `json:"created_by"` // email
+	Title      string `json:"title"`
+	Prompt     string `json:"prompt,omitempty"`
+	RepoURL    string `json:"repo_url"`
+	BaseBranch string `json:"base_branch"`
+	HandoffURL string `json:"handoff_url,omitempty"`
+	// Context is the requester's redacted session briefing, stored with the
+	// task so no share server is needed. Returned on claim and GetTask only.
+	Context         string `json:"context,omitempty"`
 	MaxTokens       int64  `json:"max_tokens"`
 	MaxTurns        int    `json:"max_turns"`
 	Priority        int    `json:"priority"`
@@ -44,7 +47,9 @@ type Task struct {
 	ResultShareURL  string `json:"result_share_url,omitempty"`
 	TokensUsed      int64  `json:"tokens_used"`
 	NumTurns        int    `json:"num_turns"`
-	Error           string `json:"error,omitempty"`
+	// Summary is the agent's closing message from the run.
+	Summary string `json:"summary,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 type TaskEvent struct {
@@ -68,6 +73,7 @@ type EnqueueRequest struct {
 	RepoURL          string `json:"repo_url"`
 	BaseBranch       string `json:"base_branch"`
 	HandoffURL       string `json:"handoff_url"`
+	Context          string `json:"context"`
 	MaxTokens        int64  `json:"max_tokens"`
 	MaxTurns         int    `json:"max_turns"`
 	Priority         int    `json:"priority"`
@@ -90,10 +96,10 @@ func (s *Store) EnqueueTask(user User, req EnqueueRequest) (Task, error) {
 		expiresAt = time.Now().UTC().Add(time.Duration(req.ExpiresInSeconds) * time.Second).Format(time.RFC3339)
 	}
 	_, err = s.exec(`INSERT INTO tasks
-		(id, created_by, title, prompt, repo_url, base_branch, handoff_url,
+		(id, created_by, title, prompt, repo_url, base_branch, handoff_url, context,
 		 max_tokens, max_turns, priority, status, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-		id, user.ID, req.Title, req.Prompt, req.RepoURL, req.BaseBranch, req.HandoffURL,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+		id, user.ID, req.Title, req.Prompt, req.RepoURL, req.BaseBranch, req.HandoffURL, req.Context,
 		req.MaxTokens, req.MaxTurns, req.Priority, now(), nullable(expiresAt))
 	if err != nil {
 		return Task{}, err
@@ -102,11 +108,11 @@ func (s *Store) EnqueueTask(user User, req EnqueueRequest) (Task, error) {
 	return s.GetTask(id)
 }
 
-const taskColumns = `t.id, COALESCE(uc.email, ''), t.title, t.prompt, t.repo_url, t.base_branch, t.handoff_url,
+const taskColumns = `t.id, COALESCE(uc.email, ''), t.title, t.prompt, t.repo_url, t.base_branch, t.handoff_url, t.context,
 	t.max_tokens, t.max_turns, t.priority, t.status, t.attempts, t.max_attempts, t.cancel_requested,
 	COALESCE(uw.email, ''), t.claimed_host, t.created_at,
 	COALESCE(t.expires_at, ''), COALESCE(t.started_at, ''), COALESCE(t.finished_at, ''),
-	t.result_branch, t.result_share_url, t.tokens_used, t.num_turns, t.error`
+	t.result_branch, t.result_share_url, t.tokens_used, t.num_turns, t.summary, t.error`
 
 const taskJoins = `FROM tasks t
 	LEFT JOIN users uc ON uc.id = t.created_by
@@ -115,11 +121,11 @@ const taskJoins = `FROM tasks t
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var cancel int
-	err := row.Scan(&t.ID, &t.CreatedBy, &t.Title, &t.Prompt, &t.RepoURL, &t.BaseBranch, &t.HandoffURL,
+	err := row.Scan(&t.ID, &t.CreatedBy, &t.Title, &t.Prompt, &t.RepoURL, &t.BaseBranch, &t.HandoffURL, &t.Context,
 		&t.MaxTokens, &t.MaxTurns, &t.Priority, &t.Status, &t.Attempts, &t.MaxAttempts, &cancel,
 		&t.ClaimedBy, &t.ClaimedHost, &t.CreatedAt,
 		&t.ExpiresAt, &t.StartedAt, &t.FinishedAt,
-		&t.ResultBranch, &t.ResultShareURL, &t.TokensUsed, &t.NumTurns, &t.Error)
+		&t.ResultBranch, &t.ResultShareURL, &t.TokensUsed, &t.NumTurns, &t.Summary, &t.Error)
 	t.CancelRequested = cancel == 1
 	return t, err
 }
@@ -165,6 +171,7 @@ func (s *Store) ListTasks(status string, createdBy int64) ([]Task, error) {
 			return nil, err
 		}
 		t.Prompt = ""
+		t.Context = ""
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -172,7 +179,7 @@ func (s *Store) ListTasks(status string, createdBy int64) ([]Task, error) {
 
 type ClaimRequest struct {
 	Hostname     string   `json:"hostname"`
-	ReposAllowed []string `json:"repos_allowed"` // prefix match; empty = allow all
+	ReposAllowed []string `json:"repos_allowed"` // see repoAllowed; empty = allow all
 	MaxTokens    int64    `json:"max_tokens"`    // claim nothing above this budget
 	LeaseSeconds int64    `json:"lease_seconds"`
 }
@@ -226,16 +233,47 @@ func (s *Store) ClaimTask(user User, req ClaimRequest) (Task, error) {
 	return Task{}, ErrNotFound // nothing claimable
 }
 
+// repoAllowed matches a task's repo against a worker's allowlist. Both sides
+// are normalized (CanonicalRepo), so git@github.com:acme/x and
+// https://github.com/acme/x.git are the same repo. An entry matches the repo
+// itself or anything below it as a path: "github.com/acme" allows
+// "github.com/acme/x" but not "github.com/acmecorp/x".
 func repoAllowed(repo string, allowed []string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
+	r := CanonicalRepo(repo)
 	for _, p := range allowed {
-		if p != "" && strings.HasPrefix(repo, p) {
+		c := CanonicalRepo(p)
+		if c != "" && (r == c || strings.HasPrefix(r, c+"/")) {
 			return true
 		}
 	}
 	return false
+}
+
+// CanonicalRepo reduces a git remote URL to host/path, lowercased, without
+// scheme, user, port or ".git": "git@GitHub.com:Acme/X.git" → "github.com/acme/x".
+func CanonicalRepo(u string) string {
+	s := strings.TrimSpace(strings.ToLower(u))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	} else if at := strings.Index(s, "@"); at >= 0 && strings.Contains(s[at:], ":") {
+		// scp-like ssh syntax: user@host:path
+		s = strings.Replace(s[at+1:], ":", "/", 1)
+	}
+	if at := strings.Index(s, "@"); at >= 0 && at < strings.Index(s+"/", "/") {
+		s = s[at+1:] // user[:pass]@ in URL form
+	}
+	if slash := strings.Index(s, "/"); slash >= 0 {
+		host := s[:slash]
+		if colon := strings.Index(host, ":"); colon >= 0 {
+			host = host[:colon] // drop port
+		}
+		s = host + s[slash:]
+	}
+	s = strings.TrimSuffix(strings.TrimRight(s, "/"), ".git")
+	return strings.TrimRight(s, "/")
 }
 
 type LeaseRequest struct {
@@ -282,6 +320,7 @@ type ResultRequest struct {
 	TokensUsed     int64  `json:"tokens_used"`
 	NumTurns       int    `json:"num_turns"`
 	LogTail        string `json:"log_tail"`
+	Summary        string `json:"summary"`
 	Error          string `json:"error"`
 }
 
@@ -290,10 +329,10 @@ func (s *Store) ReportResult(user User, taskID string, req ResultRequest) error 
 		return fmt.Errorf("invalid result status %q", req.Status)
 	}
 	res, err := s.exec(`UPDATE tasks SET status = ?, finished_at = ?, result_branch = ?,
-		result_share_url = ?, tokens_used = ?, num_turns = ?, error = ?
+		result_share_url = ?, tokens_used = ?, num_turns = ?, summary = ?, error = ?
 		WHERE id = ? AND claimed_by = ? AND status IN ('claimed', 'running')`,
 		req.Status, now(), req.ResultBranch, req.ResultShareURL,
-		req.TokensUsed, req.NumTurns, req.Error, taskID, user.ID)
+		req.TokensUsed, req.NumTurns, tail(req.Summary, 8000), req.Error, taskID, user.ID)
 	if err != nil {
 		return err
 	}

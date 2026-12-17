@@ -12,6 +12,7 @@
 //	FLEET_DB              — SQLite path, for local runs (default: ./data/fleet.db)
 //	FLEET_ADDR            — listen address (default: 0.0.0.0:$PORT, else :8081)
 //	FLEET_SWEEP_INTERVAL  — lease/expiry sweeper interval (default: 1m)
+//	FLEET_DEFAULT_WEEKLY_BUDGET — weekly token budget for people who join via invite (default: 0, none)
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -62,7 +64,11 @@ func main() {
 	}
 	defer store.Close()
 
-	srv, err := fleet.NewServer(fleet.Config{AdminToken: adminToken, Logger: logger}, store)
+	defaultBudget, err := envInt64("FLEET_DEFAULT_WEEKLY_BUDGET", 0)
+	if err != nil {
+		logger.Fatalf("invalid FLEET_DEFAULT_WEEKLY_BUDGET: %v", err)
+	}
+	srv, err := fleet.NewServer(fleet.Config{AdminToken: adminToken, DefaultWeeklyBudget: defaultBudget, Logger: logger}, store)
 	if err != nil {
 		logger.Fatalf("init server: %v", err)
 	}
@@ -109,6 +115,14 @@ func runSweeper(ctx context.Context, store *fleet.Store, interval time.Duration,
 			}
 		}
 	}
+}
+
+func envInt64(key string, def int64) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	return strconv.ParseInt(v, 10, 64)
 }
 
 func envDuration(key string, def time.Duration, logger *log.Logger) time.Duration {
