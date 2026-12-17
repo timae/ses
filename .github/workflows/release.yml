@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      # Outside the checkout: files in the work tree make Go stamp "+dirty".
+      DIST: ${{ runner.temp }}/dist
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +36,7 @@ jobs:
       - name: build
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir -p "$DIST"
           for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             os=${target%/*}; arch=${target#*/}
             dir=$(mktemp -d)
@@ -44,16 +46,16 @@ jobs:
             done
             cp README.md "$dir/"
             # Name the members (not "."), so `tar -xz ses` finds "ses", not "./ses".
-            tar -czf "dist/ses_${os}_${arch}.tar.gz" -C "$dir" ses fleet-server share-server README.md
+            tar -czf "$DIST/ses_${os}_${arch}.tar.gz" -C "$dir" ses fleet-server share-server README.md
           done
-          (cd dist && sha256sum *.tar.gz > checksums.txt)
-          cat dist/checksums.txt
+          (cd "$DIST" && sha256sum *.tar.gz > checksums.txt)
+          cat "$DIST/checksums.txt"
 
       - name: check the version stamp
         run: |
           set -euo pipefail
           dir=$(mktemp -d)
-          tar -xzf "dist/ses_linux_amd64.tar.gz" -C "$dir"
+          tar -xzf "$DIST/ses_linux_amd64.tar.gz" -C "$dir"
           got=$("$dir/ses" --version)
           echo "$got"
           if [ "$got" != "ses version ${TAG}" ]; then
@@ -64,4 +66,4 @@ jobs:
       - name: upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/* --clobber
+        run: gh release upload "$TAG" "$DIST"/* --clobber
