@@ -375,7 +375,8 @@ Safety rails:
 - **Two audit trails:** the coordinator logs every task event, and the worker
   keeps `~/.ses/worker/audit.jsonl` so the seat owner sees what ran under their account.
 
-Setup is in [Self-hosting the fleet coordinator](#self-hosting-the-fleet-coordinator).
+Setup, including a step-by-step Deploio deployment, is in
+[Self-hosting the fleet coordinator](#self-hosting-the-fleet-coordinator).
 
 ---
 
@@ -481,34 +482,119 @@ ses share login --url https://share.example.com --token <SHARE_BEARER>
 | `SHARE_SWEEP_INTERVAL` | no | `15m` | How often expired shares are deleted |
 | `SHARE_MAX_BODY_BYTES` | no | `10485760` | Upload size limit (10 MB) |
 
-Runs on [deploio](https://deplo.io) or any container platform: push the
-image, set the environment variables, mount a persistent volume at `/data`.
-A nightly volume snapshot is enough backup.
+Runs on any container platform with a persistent volume at `/data`; a
+nightly volume snapshot is enough backup. It stores shares on local disk, so
+it does **not** yet run on Deploio, whose app disk is wiped on every deploy.
 
 ### Self-hosting the fleet coordinator
 
+The coordinator is one Go binary with a Dockerfile. It keeps seats, usage and
+the task queue in PostgreSQL (or a SQLite file for local runs).
+
+#### On Deploio
+
+[Deploio](https://deplo.io) builds the image from this repository and injects
+the credentials of an attached database, so no configuration file is needed.
+You need [`nctl`](https://docs.nine.ch/docs/nctl/) and a copy of this
+repository Deploio can reach.
+
+1. Log in, then create a project and make it the default:
+
+   ```sh
+   nctl auth login
+   nctl create project ses-fleet --wait
+   nctl auth set-project ses-fleet
+   ```
+
+2. Create a PostgreSQL database. Economy (`postgresdatabase`) is plenty for a team:
+
+   ```sh
+   nctl create postgresdatabase fleet --wait
+   ```
+
+3. Create the application, attach the database as a service and set an
+   admin token:
+
+   ```sh
+   nctl create application fleet \
+     --git-url=https://github.com/timae/ses.git \
+     --dockerfile \
+     --dockerfile-path=cmd/fleet-server/Dockerfile \
+     --service=db=postgresdatabase/fleet \
+     --sensitive-env="FLEET_ADMIN_TOKEN=$(openssl rand -hex 24)" \
+     --health-probe-path=/healthz
+   ```
+
+   Keep a copy of the token: you need it to add seats.
+
+4. Get the app's URL (also in the `HOSTS` column of `nctl get application fleet`):
+
+   ```sh
+   nctl get application fleet -o json | jq -r '.status.atProvider.defaultURLs[0]'
+   ```
+
+5. Add seats and enroll machines, as shown below.
+
+The server creates its tables on first start. If you attach the database to an
+existing app instead, run `nctl update application fleet --retry-release`
+afterwards: Deploio injects service credentials only into new releases.
+
+#### With Docker
+
 ```bash
 docker build -f cmd/fleet-server/Dockerfile -t ses-fleet-server .
-docker run -p 8081:8081 -v fleet-data:/data -e FLEET_ADMIN_TOKEN=… ses-fleet-server
+
+# with PostgreSQL
+docker run -p 8080:8080 -e FLEET_ADMIN_TOKEN=… \
+  -e FLEET_DB_URL=postgres://user:pass@db.example:5432/fleet ses-fleet-server
+
+# or with a SQLite file on a volume
+docker run -p 8080:8080 -e FLEET_ADMIN_TOKEN=… \
+  -e FLEET_DB=/data/fleet.db -v fleet-data:/data ses-fleet-server
 ```
 
-Add a seat (the API key is returned once; send it over a secure channel):
+For a quick local run without Docker: `FLEET_ADMIN_TOKEN=dev go run ./cmd/fleet-server`
+(SQLite in `./data/fleet.db`, port 8081).
+
+#### Configuration
+
+| Variable | Description |
+|---|---|
+| `FLEET_ADMIN_TOKEN` | Required. Bearer token for the admin endpoints that add, rotate and disable seats. |
+| `FLEET_DB_URL` | PostgreSQL URL. If set, it is used as is and injected service credentials are ignored. |
+| `FLEET_DB_SERVICE` | Reference name of the database service to use (`db` in `--service=db=...`). Only needed when more than one PostgreSQL service is attached. |
+| `FLEET_DB_NAME` | Database name for a Business-tier service (`postgresql`), whose injected DSN only points at the server. Defaults to `postgres`; the database must exist. |
+| `FLEET_DB` | Path of a SQLite file. Used only when no PostgreSQL is configured. |
+| `FLEET_ADDR` | Listen address. Defaults to `0.0.0.0:$PORT` (Deploio sets `PORT`), else `:8081`. |
+| `FLEET_SWEEP_INTERVAL` | How often expired leases and tasks are swept. Default `1m`. |
+
+The coordinator chooses its database in this order: `FLEET_DB_URL`, then an
+attached PostgreSQL service (`NINE_PGDB_<REF>_DSN` or `NINE_PG_<REF>_DSN`),
+then `FLEET_DB`. If `PORT` is set and none of these is, it refuses to start
+rather than keep its data on a container disk that's wiped on every deploy.
+
+#### Adding seats
+
+The API key is returned once; send it to the person over a secure channel.
 
 ```bash
+FLEET=https://<app-url>
 curl -X POST -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" \
   -d '{"email":"sam@example.com","weekly_budget_tokens":300000000}' \
-  https://fleet.internal.example/v1/admin/users
+  $FLEET/v1/admin/users
+# Sam runs: ses fleet login --url $FLEET --key <api_key>
 
 # rotate or disable later
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"rotate_key":true}' …/v1/admin/users/sam@example.com
-curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"disabled":true}'   …/v1/admin/users/sam@example.com
+curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"rotate_key":true}' $FLEET/v1/admin/users/sam@example.com
+curl -X PATCH -H "Authorization: Bearer $FLEET_ADMIN_TOKEN" -d '{"disabled":true}'   $FLEET/v1/admin/users/sam@example.com
 ```
 
 Capacity is approximate: the CLIs don't expose seat rate limits, so the admin
 sets a weekly token budget per seat and the board shows budget minus the last
 7 days' usage. `ses fleet report --since <date>` summarizes usage for license
-planning. Run the coordinator on an internal network or behind TLS and VPN:
-task prompts can reference internal code.
+planning. Task prompts can reference internal code: keep seat keys and the
+admin token private, rotate keys when people leave, and put the coordinator
+behind your own network controls if your platform offers them.
 
 ### Building from source
 

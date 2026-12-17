@@ -89,7 +89,7 @@ func (s *Store) EnqueueTask(user User, req EnqueueRequest) (Task, error) {
 	if req.ExpiresInSeconds > 0 {
 		expiresAt = time.Now().UTC().Add(time.Duration(req.ExpiresInSeconds) * time.Second).Format(time.RFC3339)
 	}
-	_, err = s.db.Exec(`INSERT INTO tasks
+	_, err = s.exec(`INSERT INTO tasks
 		(id, created_by, title, prompt, repo_url, base_branch, handoff_url,
 		 max_tokens, max_turns, priority, status, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
@@ -125,7 +125,7 @@ func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 }
 
 func (s *Store) GetTask(id string) (Task, error) {
-	t, err := scanTask(s.db.QueryRow(
+	t, err := scanTask(s.queryRow(
 		fmt.Sprintf("SELECT %s %s WHERE t.id = ?", taskColumns, taskJoins), id))
 	if err == sql.ErrNoRows {
 		return Task{}, ErrNotFound
@@ -152,7 +152,7 @@ func (s *Store) ListTasks(status string, createdBy int64) ([]Task, error) {
 	}
 	q += " ORDER BY t.created_at DESC LIMIT 200"
 
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (s *Store) ClaimTask(user User, req ClaimRequest) (Task, error) {
 	if req.LeaseSeconds <= 0 {
 		req.LeaseSeconds = 600
 	}
-	rows, err := s.db.Query(`SELECT id, repo_url FROM tasks
+	rows, err := s.query(`SELECT id, repo_url FROM tasks
 		WHERE status = 'queued' AND cancel_requested = 0
 			AND (expires_at IS NULL OR expires_at > ?)
 			AND (? <= 0 OR max_tokens <= ?)
@@ -211,7 +211,7 @@ func (s *Store) ClaimTask(user User, req ClaimRequest) (Task, error) {
 			continue
 		}
 		lease := time.Now().UTC().Add(time.Duration(req.LeaseSeconds) * time.Second).Format(time.RFC3339)
-		res, err := s.db.Exec(`UPDATE tasks SET status = 'claimed', claimed_by = ?, claimed_host = ?,
+		res, err := s.exec(`UPDATE tasks SET status = 'claimed', claimed_by = ?, claimed_host = ?,
 			attempts = attempts + 1, lease_expires_at = ?, started_at = COALESCE(started_at, ?)
 			WHERE id = ? AND status = 'queued'`,
 			user.ID, req.Hostname, lease, now(), c.id)
@@ -259,7 +259,7 @@ func (s *Store) RenewLease(user User, taskID string, req LeaseRequest) (LeaseRes
 		status = StatusRunning
 	}
 	lease := time.Now().UTC().Add(time.Duration(req.LeaseSeconds) * time.Second).Format(time.RFC3339)
-	res, err := s.db.Exec(`UPDATE tasks SET lease_expires_at = ?, tokens_used = ?, status = ?
+	res, err := s.exec(`UPDATE tasks SET lease_expires_at = ?, tokens_used = ?, status = ?
 		WHERE id = ? AND claimed_by = ? AND status IN ('claimed', 'running')`,
 		lease, req.TokensUsed, status, taskID, user.ID)
 	if err != nil {
@@ -269,7 +269,7 @@ func (s *Store) RenewLease(user User, taskID string, req LeaseRequest) (LeaseRes
 		return LeaseResponse{}, ErrNotFound
 	}
 	var cancel int
-	if err := s.db.QueryRow("SELECT cancel_requested FROM tasks WHERE id = ?", taskID).Scan(&cancel); err != nil {
+	if err := s.queryRow("SELECT cancel_requested FROM tasks WHERE id = ?", taskID).Scan(&cancel); err != nil {
 		return LeaseResponse{}, err
 	}
 	return LeaseResponse{Cancel: cancel == 1}, nil
@@ -289,7 +289,7 @@ func (s *Store) ReportResult(user User, taskID string, req ResultRequest) error 
 	if req.Status != StatusDone && req.Status != StatusFailed {
 		return fmt.Errorf("invalid result status %q", req.Status)
 	}
-	res, err := s.db.Exec(`UPDATE tasks SET status = ?, finished_at = ?, result_branch = ?,
+	res, err := s.exec(`UPDATE tasks SET status = ?, finished_at = ?, result_branch = ?,
 		result_share_url = ?, tokens_used = ?, num_turns = ?, error = ?
 		WHERE id = ? AND claimed_by = ? AND status IN ('claimed', 'running')`,
 		req.Status, now(), req.ResultBranch, req.ResultShareURL,
@@ -324,10 +324,10 @@ func (s *Store) CancelTask(user User, taskID string) (Task, error) {
 	}
 	switch t.Status {
 	case StatusQueued:
-		_, err = s.db.Exec(`UPDATE tasks SET status = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
+		_, err = s.exec(`UPDATE tasks SET status = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
 			now(), taskID)
 	case StatusClaimed, StatusRunning:
-		_, err = s.db.Exec(`UPDATE tasks SET cancel_requested = 1 WHERE id = ?`, taskID)
+		_, err = s.exec(`UPDATE tasks SET cancel_requested = 1 WHERE id = ?`, taskID)
 	default:
 		return t, fmt.Errorf("task is already %s", t.Status)
 	}
@@ -344,7 +344,7 @@ func (s *Store) CancelTask(user User, taskID string) (Task, error) {
 func (s *Store) Sweep() (requeued, expired, failed int, err error) {
 	n := now()
 
-	res, err := s.db.Exec(`UPDATE tasks SET status = 'expired', finished_at = ?
+	res, err := s.exec(`UPDATE tasks SET status = 'expired', finished_at = ?
 		WHERE status = 'queued' AND expires_at IS NOT NULL AND expires_at <= ?`, n, n)
 	if err != nil {
 		return 0, 0, 0, err
@@ -353,7 +353,7 @@ func (s *Store) Sweep() (requeued, expired, failed int, err error) {
 		expired = int(c)
 	}
 
-	rows, err := s.db.Query(`SELECT id, attempts, max_attempts FROM tasks
+	rows, err := s.query(`SELECT id, attempts, max_attempts FROM tasks
 		WHERE status IN ('claimed', 'running') AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`, n)
 	if err != nil {
 		return requeued, expired, failed, err
@@ -375,14 +375,14 @@ func (s *Store) Sweep() (requeued, expired, failed int, err error) {
 
 	for _, st := range stales {
 		if st.attempts < st.maxAttempts {
-			_, err = s.db.Exec(`UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_host = '',
+			_, err = s.exec(`UPDATE tasks SET status = 'queued', claimed_by = NULL, claimed_host = '',
 				lease_expires_at = NULL WHERE id = ? AND status IN ('claimed', 'running')`, st.id)
 			if err == nil {
 				s.addEvent(st.id, "system", "requeued", "lease expired")
 				requeued++
 			}
 		} else {
-			_, err = s.db.Exec(`UPDATE tasks SET status = 'failed', finished_at = ?, error = 'worker lost'
+			_, err = s.exec(`UPDATE tasks SET status = 'failed', finished_at = ?, error = 'worker lost'
 				WHERE id = ? AND status IN ('claimed', 'running')`, n, st.id)
 			if err == nil {
 				s.addEvent(st.id, "system", "failed", "worker lost after max attempts")
@@ -394,7 +394,7 @@ func (s *Store) Sweep() (requeued, expired, failed int, err error) {
 }
 
 func (s *Store) TaskEvents(taskID string) ([]TaskEvent, error) {
-	rows, err := s.db.Query("SELECT at, actor, event, detail FROM task_events WHERE task_id = ? ORDER BY id", taskID)
+	rows, err := s.query("SELECT at, actor, event, detail FROM task_events WHERE task_id = ? ORDER BY id", taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +411,7 @@ func (s *Store) TaskEvents(taskID string) ([]TaskEvent, error) {
 }
 
 func (s *Store) addEvent(taskID, actor, event, detail string) {
-	s.db.Exec("INSERT INTO task_events (task_id, at, actor, event, detail) VALUES (?, ?, ?, ?, ?)",
+	s.exec("INSERT INTO task_events (task_id, at, actor, event, detail) VALUES (?, ?, ?, ?, ?)",
 		taskID, now(), actor, event, detail)
 }
 

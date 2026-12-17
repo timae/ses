@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,11 +15,7 @@ const adminToken = "test-admin-token"
 
 func newTestServer(t *testing.T) (*httptest.Server, *Store) {
 	t.Helper()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "fleet.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := openTestStore(t)
 	srv, err := NewServer(Config{AdminToken: adminToken}, store)
 	if err != nil {
 		t.Fatal(err)
