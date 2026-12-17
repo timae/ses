@@ -137,7 +137,7 @@ func injectIntoSession(session *model.Session, contextBlob string) error {
 	}
 
 	switch target {
-	case "claude":
+	case "claude", "cowork":
 		return launchClaude(session, tmpFile.Name())
 	case "codex":
 		return launchCodex(session, contextBlob, tmpFile.Name())

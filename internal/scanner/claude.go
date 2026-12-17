@@ -12,7 +12,8 @@ import (
 )
 
 type ClaudeScanner struct {
-	Home        string // ~/.claude
+	Home        string       // ~/.claude
+	Source      model.Source // source tag for parsed sessions; SourceClaude by default
 	sessionMeta map[string]claudeSessionMeta
 	historyMap  map[string]claudeHistoryEntry
 }
@@ -20,6 +21,7 @@ type ClaudeScanner struct {
 func NewClaudeScanner(home string) *ClaudeScanner {
 	return &ClaudeScanner{
 		Home:        home,
+		Source:      model.SourceClaude,
 		sessionMeta: make(map[string]claudeSessionMeta),
 		historyMap:  make(map[string]claudeHistoryEntry),
 	}
@@ -56,9 +58,18 @@ type claudeTranscriptLine struct {
 }
 
 type claudeMessage struct {
+	ID      string            `json:"id"`
 	Role    string            `json:"role"`
 	Model   string            `json:"model"`
+	Usage   *claudeUsage      `json:"usage"`
 	Content json.RawMessage   `json:"content"`
+}
+
+type claudeUsage struct {
+	InputTokens              int64 `json:"input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
 }
 
 type claudeContentBlock struct {
@@ -122,7 +133,7 @@ func (s *ClaudeScanner) Discover() ([]SessionFile, error) {
 
 			files = append(files, SessionFile{
 				TranscriptPath: tp,
-				SourceType:     model.SourceClaude,
+				SourceType:     s.Source,
 				SourceID:       sessionID,
 				Mtime:          info.ModTime().Unix(),
 				Size:           info.Size(),
@@ -148,8 +159,8 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 	defer f.Close()
 
 	session := &model.Session{
-		ShortID:         ShortID(model.SourceClaude, sf.SourceID),
-		SourceType:      model.SourceClaude,
+		ShortID:         ShortID(s.Source, sf.SourceID),
+		SourceType:      s.Source,
 		SourceID:        sf.SourceID,
 		TranscriptPath:  sf.TranscriptPath,
 		TranscriptMtime: time.Unix(sf.Mtime, 0),
@@ -177,6 +188,7 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 	var messages []model.Message
 	filesMap := make(map[string]string) // path -> action
 	toolUses := make(map[string]toolCallInfo) // tool_use.id -> info, for pairing with tool_result
+	usage := newUsageAccumulator()
 
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 2*1024*1024), 2*1024*1024)
@@ -245,6 +257,16 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 				session.Model = line.Message.Model
 			}
 
+			if line.Message.Usage != nil {
+				day := ""
+				if t, err := time.Parse(time.RFC3339Nano, line.Timestamp); err == nil {
+					day = t.Local().Format("2006-01-02")
+				} else if !session.StartedAt.IsZero() {
+					day = session.StartedAt.Local().Format("2006-01-02")
+				}
+				usage.Add(line.Message.ID, line.Message.Model, day, line.Message.Usage)
+			}
+
 			// Process tool calls
 			for _, tc := range toolCalls {
 				session.ToolCallCount++
@@ -281,6 +303,8 @@ func (s *ClaudeScanner) Parse(sf SessionFile) (*model.Session, []model.Message, 
 	if session.CWD == "" {
 		session.CWD = session.Project
 	}
+
+	usage.ApplyTo(session)
 
 	return session, messages, nil
 }

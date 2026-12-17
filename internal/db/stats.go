@@ -16,6 +16,15 @@ type Stats struct {
 	TopProjects    []CountEntry
 	TopTags        []CountEntry
 	DailyActivity  []DayCount
+
+	Tokens        TokenTotals
+	TokensByModel []ModelTokens // sorted by input+output, descending
+	TokensByDay   []DailyUsage  // last 7 days
+}
+
+type ModelTokens struct {
+	Model string
+	TokenTotals
 }
 
 type CountEntry struct {
@@ -131,6 +140,56 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 			var e CountEntry
 			rows.Scan(&e.Name, &e.Count)
 			s.TopTags = append(s.TopTags, e)
+		}
+	}
+
+	// Token totals (filter-aware via join to sessions)
+	db.conn.QueryRow(fmt.Sprintf(`
+		SELECT COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0),
+			COALESCE(SUM(u.cache_creation_tokens), 0), COALESCE(SUM(u.cache_read_tokens), 0),
+			COALESCE(SUM(u.api_calls), 0)
+		FROM session_usage_daily u JOIN sessions ON sessions.id = u.session_id %s`, where), args...).
+		Scan(&s.Tokens.InputTokens, &s.Tokens.OutputTokens,
+			&s.Tokens.CacheCreationTokens, &s.Tokens.CacheReadTokens, &s.Tokens.APICalls)
+
+	// Tokens by model
+	rows, err = db.conn.Query(fmt.Sprintf(`
+		SELECT u.model, SUM(u.input_tokens), SUM(u.output_tokens),
+			SUM(u.cache_creation_tokens), SUM(u.cache_read_tokens), SUM(u.api_calls)
+		FROM session_usage_daily u JOIN sessions ON sessions.id = u.session_id %s
+		GROUP BY u.model ORDER BY SUM(u.input_tokens) + SUM(u.output_tokens) DESC`, where), args...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var m ModelTokens
+			rows.Scan(&m.Model, &m.InputTokens, &m.OutputTokens,
+				&m.CacheCreationTokens, &m.CacheReadTokens, &m.APICalls)
+			if m.Model == "" {
+				m.Model = "(unknown)"
+			}
+			s.TokensByModel = append(s.TokensByModel, m)
+		}
+	}
+
+	// Tokens per day (last 7 days, filter-aware via join to sessions)
+	weekStart := time.Now().AddDate(0, 0, -6).Format("2006-01-02")
+	dayWhere := "WHERE u.day >= ?"
+	if where != "" {
+		dayWhere = where + " AND u.day >= ?"
+	}
+	rows, err = db.conn.Query(fmt.Sprintf(`
+		SELECT u.day, SUM(u.input_tokens), SUM(u.output_tokens),
+			SUM(u.cache_creation_tokens), SUM(u.cache_read_tokens),
+			SUM(u.api_calls), COUNT(DISTINCT u.session_id)
+		FROM session_usage_daily u JOIN sessions ON sessions.id = u.session_id %s
+		GROUP BY u.day ORDER BY u.day`, dayWhere), append(append([]any{}, args...), weekStart)...)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var d DailyUsage
+			rows.Scan(&d.Day, &d.InputTokens, &d.OutputTokens,
+				&d.CacheCreationTokens, &d.CacheReadTokens, &d.APICalls, &d.Sessions)
+			s.TokensByDay = append(s.TokensByDay, d)
 		}
 	}
 

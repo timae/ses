@@ -50,6 +50,6 @@ func init() {
 	statsCmd.Flags().StringVar(&statsSince, "since", "", "stats from date (YYYY-MM-DD)")
 	statsCmd.Flags().StringVar(&statsUntil, "until", "", "stats until date (YYYY-MM-DD)")
 	statsCmd.Flags().StringVar(&statsProject, "project", "", "filter by project (substring)")
-	statsCmd.Flags().StringVar(&statsSource, "source", "", "filter by source (claude|codex)")
+	statsCmd.Flags().StringVar(&statsSource, "source", "", "filter by source (claude|codex|cowork)")
 	rootCmd.AddCommand(statsCmd)
 }
