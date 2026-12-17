@@ -34,6 +34,10 @@ var migrations = []string{
 	CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	INSERT OR REPLACE INTO meta (key, value) VALUES ('token_backfill', 'pending');
 	`,
+	// v2 -> v3: Codex token usage; re-parse once so existing Codex sessions get it
+	`
+	INSERT OR REPLACE INTO meta (key, value) VALUES ('token_backfill', 'pending');
+	`,
 }
 
 func (db *DB) runMigrations() error {

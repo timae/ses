@@ -15,6 +15,7 @@ import (
 	"github.com/timae/ses/internal/model"
 	"github.com/timae/ses/internal/picker"
 	"github.com/timae/ses/internal/resume"
+	"github.com/timae/ses/internal/scanner"
 )
 
 var (
@@ -196,8 +197,7 @@ func loadTranscript(session *model.Session) ([]model.Message, error) {
 	defer f.Close()
 
 	var messages []model.Message
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 2*1024*1024), 2*1024*1024)
+	sc := scanner.NewLineScanner(f)
 
 	switch session.SourceType {
 	case model.SourceClaude:

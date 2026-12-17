@@ -1,8 +1,8 @@
 package scanner
 
 import (
-	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +55,46 @@ type codexEventPayload struct {
 	Phase   string `json:"phase"`
 }
 
+// codexTokenUsage is OpenAI-style usage: input_tokens INCLUDES cached and
+// cache-write input, unlike Claude where the three are disjoint.
+type codexTokenUsage struct {
+	InputTokens           int64 `json:"input_tokens"`
+	CachedInputTokens     int64 `json:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `json:"cache_write_input_tokens"`
+	OutputTokens          int64 `json:"output_tokens"`
+	TotalTokens           int64 `json:"total_tokens"`
+}
+
+// toClaude maps to the index's disjoint input/cache_write/cache_read split.
+func (u codexTokenUsage) toClaude() *claudeUsage {
+	fresh := u.InputTokens - u.CachedInputTokens - u.CacheWriteInputTokens
+	if fresh < 0 {
+		fresh = 0
+	}
+	return &claudeUsage{
+		InputTokens:              fresh,
+		CacheCreationInputTokens: u.CacheWriteInputTokens,
+		CacheReadInputTokens:     u.CachedInputTokens,
+		OutputTokens:             u.OutputTokens,
+	}
+}
+
+// token_usage_record: one per model response, with an id to dedup on.
+type codexUsageRecord struct {
+	Model      string          `json:"model"`
+	ResponseID string          `json:"response_id"`
+	Usage      codexTokenUsage `json:"usage"`
+}
+
+// event_msg/token_count: older format; last_token_usage is the latest
+// response, total_token_usage the running session total.
+type codexTokenCount struct {
+	Info *struct {
+		Total codexTokenUsage `json:"total_token_usage"`
+		Last  codexTokenUsage `json:"last_token_usage"`
+	} `json:"info"`
+}
+
 type codexResponseItem struct {
 	Type      string `json:"type"` // "message", "function_call", "function_call_output", "reasoning"
 	Name      string `json:"name"`
@@ -70,8 +110,7 @@ func (s *CodexScanner) Discover() ([]SessionFile, error) {
 	// Read history
 	histFile := filepath.Join(s.Home, "history.jsonl")
 	if f, err := os.Open(histFile); err == nil {
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+		sc := NewLineScanner(f)
 		for sc.Scan() {
 			var e codexHistoryEntry
 			if json.Unmarshal(sc.Bytes(), &e) == nil && e.SessionID != "" {
@@ -136,8 +175,23 @@ func (s *CodexScanner) Parse(sf SessionFile) (*model.Session, []model.Message, e
 	var messages []model.Message
 	filesMap := make(map[string]string)
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 2*1024*1024), 2*1024*1024)
+	// Newer transcripts carry both token_usage_record and token_count for the
+	// same responses; count records when present, else fall back to counts.
+	recUsage := newUsageAccumulator()
+	cntUsage := newUsageAccumulator()
+	var lastCountTotal int64
+	currentModel := ""
+	dayOf := func(ts string) string {
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			return t.Local().Format("2006-01-02")
+		}
+		if !session.StartedAt.IsZero() {
+			return session.StartedAt.Local().Format("2006-01-02")
+		}
+		return ""
+	}
+
+	sc := NewLineScanner(f)
 
 	for sc.Scan() {
 		var line codexTranscriptLine
@@ -156,6 +210,25 @@ func (s *CodexScanner) Parse(sf SessionFile) (*model.Session, []model.Message, e
 		}
 
 		switch line.Type {
+		case "turn_context":
+			var tc struct {
+				Model string `json:"model"`
+			}
+			if json.Unmarshal(line.Payload, &tc) == nil && tc.Model != "" {
+				currentModel = tc.Model
+				session.Model = tc.Model
+			}
+
+		case "token_usage_record":
+			var rec codexUsageRecord
+			if json.Unmarshal(line.Payload, &rec) == nil {
+				m := rec.Model
+				if m == "" {
+					m = currentModel
+				}
+				recUsage.Add(rec.ResponseID, m, dayOf(line.Timestamp), rec.Usage.toClaude())
+			}
+
 		case "session_meta":
 			var meta codexSessionMeta
 			if json.Unmarshal(line.Payload, &meta) == nil {
@@ -163,7 +236,9 @@ func (s *CodexScanner) Parse(sf SessionFile) (*model.Session, []model.Message, e
 				session.Project = meta.CWD
 				session.GitBranch = meta.Git.Branch
 				session.GitCommit = meta.Git.CommitHash
-				session.Model = meta.ModelProvider
+				if session.Model == "" {
+					session.Model = meta.ModelProvider
+				}
 				if meta.Timestamp != "" {
 					if t, err := time.Parse(time.RFC3339Nano, meta.Timestamp); err == nil {
 						session.StartedAt = t
@@ -177,6 +252,13 @@ func (s *CodexScanner) Parse(sf SessionFile) (*model.Session, []model.Message, e
 				continue
 			}
 			switch evt.Type {
+			case "token_count":
+				var tcnt codexTokenCount
+				if json.Unmarshal(line.Payload, &tcnt) == nil && tcnt.Info != nil &&
+					tcnt.Info.Total.TotalTokens != lastCountTotal {
+					lastCountTotal = tcnt.Info.Total.TotalTokens
+					cntUsage.Add("", currentModel, dayOf(line.Timestamp), tcnt.Info.Last.toClaude())
+				}
 			case "user_message":
 				if evt.Message != "" {
 					session.MessageCount++
@@ -225,8 +307,18 @@ func (s *CodexScanner) Parse(sf SessionFile) (*model.Session, []model.Message, e
 		}
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil, nil, fmt.Errorf("reading transcript: %w", err)
+	}
+
 	if session.CWD == "" {
 		session.CWD = session.Project
+	}
+
+	if recUsage.apiCalls > 0 {
+		recUsage.ApplyTo(session)
+	} else {
+		cntUsage.ApplyTo(session)
 	}
 
 	for path, action := range filesMap {
