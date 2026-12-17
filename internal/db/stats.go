@@ -20,6 +20,10 @@ type Stats struct {
 	TopTags           []CountEntry
 	DailyActivity     []DayCount
 
+	// TokenBackfillPending is true until the first scan after an upgrade
+	// has re-read transcripts for token usage; until then tokens read as 0.
+	TokenBackfillPending bool
+
 	Tokens        TokenTotals
 	TokensByModel []ModelTokens // sorted by input+output, descending
 	TokensByDay   []DailyUsage  // last 7 days
@@ -137,6 +141,10 @@ func (db *DB) GetStats(f ListFilter) (*Stats, error) {
 			rows.Scan(&e.Name, &e.Count)
 			s.TopTags = append(s.TopTags, e)
 		}
+	}
+
+	if v, _ := db.GetMeta("token_backfill"); v == "pending" {
+		s.TokenBackfillPending = true
 	}
 
 	// Token totals (filter-aware via join to sessions)

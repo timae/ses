@@ -98,7 +98,17 @@ func StatsDashboard(s *db.Stats) {
 		}
 	}
 
-	// Token usage
+	// Token usage. Never hide it silently: say why there is nothing to show.
+	if s.Tokens.APICalls == 0 {
+		fmt.Println("╠" + line + "╣")
+		centerBox(w, "TOKENS", false)
+		fmt.Println("║" + strings.Repeat(" ", w) + "║")
+		if s.TokenBackfillPending {
+			fieldBox(w, "  Not indexed yet. Run:", "ses scan")
+		} else {
+			fieldBox(w, "  No token data for these sessions", "")
+		}
+	}
 	if s.Tokens.APICalls > 0 {
 		fmt.Println("╠" + line + "╣")
 		centerBox(w, "TOKENS", false)
