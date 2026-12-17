@@ -76,6 +76,16 @@ func runWatcher() error {
 		}
 	}
 
+	// Cowork (Claude desktop) is polled rather than watched: its tree holds
+	// thousands of plugin/output dirs and kqueue costs one fd per watched dir.
+	// Scan(false) skips transcripts whose mtime and size are unchanged.
+	coworkDir := filepath.Join(home, "Library", "Application Support", "Claude", "local-agent-mode-sessions")
+	var coworkOrch *scanner.Orchestrator
+	if _, err := os.Stat(coworkDir); err == nil {
+		coworkOrch = scanner.NewOrchestrator(store, scanner.NewCoworkScanner(coworkDir))
+		watched++
+	}
+
 	if watched == 0 {
 		return fmt.Errorf("no session directories found to watch")
 	}
@@ -104,10 +114,31 @@ func runWatcher() error {
 	}
 	sendHeartbeat()
 
+	coworkPoll := time.NewTicker(5 * time.Minute)
+	defer coworkPoll.Stop()
+	scanCowork := func() {
+		if coworkOrch == nil {
+			return
+		}
+		n, u, err := coworkOrch.Scan(false)
+		if err != nil {
+			if !watchQuiet {
+				fmt.Fprintf(os.Stderr, "cowork scan: %v\n", err)
+			}
+			return
+		}
+		if (n > 0 || u > 0) && !watchQuiet {
+			color.New(color.FgGreen).Printf("+ cowork: %d new, %d updated\n", n, u)
+		}
+	}
+	scanCowork()
+
 	for {
 		select {
 		case <-heartbeat.C:
 			sendHeartbeat()
+		case <-coworkPoll.C:
+			scanCowork()
 		case event, ok := <-watcher.Events:
 			if !ok {
 				return nil
