@@ -2,11 +2,15 @@
 // per-seat usage heartbeats, serves the capacity board, and runs the task
 // queue that `ses away` workers claim from.
 //
-// Config comes from env vars so the same binary works locally and on deploio:
+// Config comes from env vars so the same binary works locally and on Deploio:
 //
 //	FLEET_ADMIN_TOKEN     — required; bearer token for /v1/admin/* (user provisioning)
-//	FLEET_DB              — SQLite path (default: ./data/fleet.db)
-//	FLEET_ADDR            — listen address (default: :8081)
+//	FLEET_DB_URL          — PostgreSQL URL; overrides everything below
+//	NINE_PG*_<REF>_DSN    — injected by Deploio for an attached PostgreSQL service
+//	FLEET_DB_SERVICE      — which attached service to use, if there are several
+//	FLEET_DB_NAME         — database name for Business-tier DSNs (default: postgres)
+//	FLEET_DB              — SQLite path, for local runs (default: ./data/fleet.db)
+//	FLEET_ADDR            — listen address (default: 0.0.0.0:$PORT, else :8081)
 //	FLEET_SWEEP_INTERVAL  — lease/expiry sweeper interval (default: 1m)
 package main
 
@@ -30,11 +34,29 @@ func main() {
 	if adminToken == "" {
 		logger.Fatal("FLEET_ADMIN_TOKEN is required")
 	}
-	dbPath := envOr("FLEET_DB", "./data/fleet.db")
-	addr := envOr("FLEET_ADDR", ":8081")
+	dbCfg, err := fleet.ResolveDatabase(os.Getenv, os.Environ())
+	if err != nil {
+		logger.Fatalf("database config: %v", err)
+	}
+	// On a platform ($PORT set, e.g. Deploio) the container disk is wiped on
+	// every deploy, so falling back to SQLite would silently lose all seats
+	// and tasks. Require a real database unless FLEET_DB asks for SQLite.
+	if dbCfg.Driver == fleet.DriverSQLite && os.Getenv("FLEET_DB") == "" && os.Getenv("PORT") != "" {
+		logger.Fatal("no database configured: attach a PostgreSQL service " +
+			"(nctl update application <app> --service=db=postgresdatabase/<name>, then redeploy) " +
+			"or set FLEET_DB_URL; set FLEET_DB to use a SQLite file deliberately")
+	}
+
+	addr := os.Getenv("FLEET_ADDR")
+	if addr == "" {
+		addr = ":8081"
+		if port := os.Getenv("PORT"); port != "" {
+			addr = "0.0.0.0:" + port // Deploio routes traffic to 0.0.0.0:$PORT
+		}
+	}
 	sweepInterval := envDuration("FLEET_SWEEP_INTERVAL", time.Minute, logger)
 
-	store, err := fleet.OpenStore(dbPath)
+	store, err := fleet.Open(dbCfg)
 	if err != nil {
 		logger.Fatalf("init store: %v", err)
 	}
@@ -63,7 +85,7 @@ func main() {
 		_ = httpSrv.Shutdown(shutdownCtx)
 	}()
 
-	logger.Printf("listening on %s (db: %s)", addr, dbPath)
+	logger.Printf("listening on %s (database: %s)", addr, dbCfg.Source)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Fatalf("serve: %v", err)
 	}
@@ -87,13 +109,6 @@ func runSweeper(ctx context.Context, store *fleet.Store, interval time.Duration,
 			}
 		}
 	}
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }
 
 func envDuration(key string, def time.Duration, logger *log.Logger) time.Duration {

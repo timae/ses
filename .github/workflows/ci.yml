@@ -49,3 +49,45 @@ jobs:
         run: go build ./...
       - name: test
         run: go test ./...
+
+  fleet-postgres:
+    # The fleet store runs on SQLite locally and PostgreSQL on Deploio;
+    # run its suite against a real PostgreSQL too.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: fleet
+          POSTGRES_PASSWORD: fleet
+          POSTGRES_DB: fleet
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U fleet"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: fleet tests on PostgreSQL
+        env:
+          FLEET_TEST_POSTGRES_URL: postgres://fleet:fleet@localhost:5432/fleet?sslmode=disable
+        run: go test -count=1 ./internal/fleet/
+
+  fleet-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: cmd/fleet-server/Dockerfile
+          failure-threshold: warning
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cmd/fleet-server/Dockerfile
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

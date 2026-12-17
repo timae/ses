@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx"
 	_ "modernc.org/sqlite"
 )
 
@@ -21,58 +22,60 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 )
 
+// storeSchema is written to run unchanged on SQLite and PostgreSQL, except
+// for the {{SERIAL}} id columns. Counters are BIGINT: token sums pass 2^31.
 const storeSchema = `
 CREATE TABLE IF NOT EXISTS users (
-    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    id                   {{SERIAL}},
     email                TEXT UNIQUE NOT NULL,
     name                 TEXT NOT NULL DEFAULT '',
     api_key_hash         TEXT UNIQUE NOT NULL,
-    weekly_budget_tokens INTEGER NOT NULL DEFAULT 0,
-    is_admin             INTEGER NOT NULL DEFAULT 0,
-    disabled             INTEGER NOT NULL DEFAULT 0,
+    weekly_budget_tokens BIGINT NOT NULL DEFAULT 0,
+    is_admin             BIGINT NOT NULL DEFAULT 0,
+    disabled             BIGINT NOT NULL DEFAULT 0,
     created_at           TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS seat_status (
-    user_id        INTEGER NOT NULL REFERENCES users(id),
+    user_id        BIGINT NOT NULL REFERENCES users(id),
     hostname       TEXT NOT NULL,
     last_seen      TEXT NOT NULL,
     ses_version    TEXT NOT NULL DEFAULT '',
-    worker_enabled INTEGER NOT NULL DEFAULT 0,
+    worker_enabled BIGINT NOT NULL DEFAULT 0,
     worker_state   TEXT NOT NULL DEFAULT 'off',
     running_task   TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (user_id, hostname)
 );
 
 CREATE TABLE IF NOT EXISTS usage_days (
-    user_id               INTEGER NOT NULL REFERENCES users(id),
+    user_id               BIGINT NOT NULL REFERENCES users(id),
     day                   TEXT NOT NULL,
-    input_tokens          INTEGER NOT NULL DEFAULT 0,
-    output_tokens         INTEGER NOT NULL DEFAULT 0,
-    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens     INTEGER NOT NULL DEFAULT 0,
-    api_calls             INTEGER NOT NULL DEFAULT 0,
-    sessions              INTEGER NOT NULL DEFAULT 0,
+    input_tokens          BIGINT NOT NULL DEFAULT 0,
+    output_tokens         BIGINT NOT NULL DEFAULT 0,
+    cache_creation_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens     BIGINT NOT NULL DEFAULT 0,
+    api_calls             BIGINT NOT NULL DEFAULT 0,
+    sessions              BIGINT NOT NULL DEFAULT 0,
     updated_at            TEXT NOT NULL,
     PRIMARY KEY (user_id, day)
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
     id               TEXT PRIMARY KEY,
-    created_by       INTEGER NOT NULL REFERENCES users(id),
+    created_by       BIGINT NOT NULL REFERENCES users(id),
     title            TEXT NOT NULL DEFAULT '',
     prompt           TEXT NOT NULL,
     repo_url         TEXT NOT NULL,
     base_branch      TEXT NOT NULL DEFAULT '',
     handoff_url      TEXT NOT NULL DEFAULT '',
-    max_tokens       INTEGER NOT NULL,
-    max_turns        INTEGER NOT NULL DEFAULT 30,
-    priority         INTEGER NOT NULL DEFAULT 5,
+    max_tokens       BIGINT NOT NULL,
+    max_turns        BIGINT NOT NULL DEFAULT 30,
+    priority         BIGINT NOT NULL DEFAULT 5,
     status           TEXT NOT NULL DEFAULT 'queued',
-    attempts         INTEGER NOT NULL DEFAULT 0,
-    max_attempts     INTEGER NOT NULL DEFAULT 2,
-    cancel_requested INTEGER NOT NULL DEFAULT 0,
-    claimed_by       INTEGER,
+    attempts         BIGINT NOT NULL DEFAULT 0,
+    max_attempts     BIGINT NOT NULL DEFAULT 2,
+    cancel_requested BIGINT NOT NULL DEFAULT 0,
+    claimed_by       BIGINT,
     claimed_host     TEXT NOT NULL DEFAULT '',
     lease_expires_at TEXT,
     created_at       TEXT NOT NULL,
@@ -81,14 +84,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     finished_at      TEXT,
     result_branch    TEXT NOT NULL DEFAULT '',
     result_share_url TEXT NOT NULL DEFAULT '',
-    tokens_used      INTEGER NOT NULL DEFAULT 0,
-    num_turns        INTEGER NOT NULL DEFAULT 0,
+    tokens_used      BIGINT NOT NULL DEFAULT 0,
+    num_turns        BIGINT NOT NULL DEFAULT 0,
     error            TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_claim ON tasks(status, priority, created_at);
 
 CREATE TABLE IF NOT EXISTS task_events (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    id      {{SERIAL}},
     task_id TEXT NOT NULL REFERENCES tasks(id),
     at      TEXT NOT NULL,
     actor   TEXT NOT NULL,
@@ -99,25 +102,73 @@ CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
 `
 
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	driver string
 }
 
+// OpenStore opens a SQLite store at path (local runs and tests).
 func OpenStore(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("creating data dir: %w", err)
+	return Open(DatabaseConfig{Driver: DriverSQLite, DSN: path})
+}
+
+// Open opens the store described by cfg (see ResolveDatabase) and applies
+// the schema, which is idempotent.
+func Open(cfg DatabaseConfig) (*Store, error) {
+	var (
+		db     *sql.DB
+		err    error
+		schema = storeSchema
+	)
+	switch cfg.Driver {
+	case DriverSQLite:
+		if err := os.MkdirAll(filepath.Dir(cfg.DSN), 0o755); err != nil {
+			return nil, fmt.Errorf("creating data dir: %w", err)
+		}
+		db, err = sql.Open(DriverSQLite, cfg.DSN+"?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
+		schema = strings.ReplaceAll(schema, "{{SERIAL}}", "INTEGER PRIMARY KEY AUTOINCREMENT")
+	case DriverPostgres:
+		db, err = sql.Open(DriverPostgres, cfg.DSN)
+		schema = strings.ReplaceAll(schema, "{{SERIAL}}", "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+		if err == nil {
+			// Economy-tier PostgreSQL allows 20 connections in total.
+			db.SetMaxOpenConns(8)
+			db.SetMaxIdleConns(4)
+			db.SetConnMaxIdleTime(5 * time.Minute)
+		}
+	default:
+		return nil, fmt.Errorf("unknown database driver %q", cfg.Driver)
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(wal)&_pragma=foreign_keys(on)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(storeSchema); err != nil {
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connecting to database: %w", err)
+	}
+	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("applying schema: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, driver: cfg.Driver}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Query helpers: every statement goes through these so "?" placeholders are
+// rewritten for PostgreSQL.
+func (s *Store) q(query string) string { return rebind(s.driver, query) }
+
+func (s *Store) exec(query string, args ...any) (sql.Result, error) {
+	return s.db.Exec(s.q(query), args...)
+}
+
+func (s *Store) query(query string, args ...any) (*sql.Rows, error) {
+	return s.db.Query(s.q(query), args...)
+}
+
+func (s *Store) queryRow(query string, args ...any) *sql.Row {
+	return s.db.QueryRow(s.q(query), args...)
+}
 
 // --- users -----------------------------------------------------------------
 
@@ -151,13 +202,14 @@ func (s *Store) CreateUser(email, name string, weeklyBudget int64, isAdmin bool)
 	if err != nil {
 		return User{}, "", err
 	}
-	res, err := s.db.Exec(`INSERT INTO users (email, name, api_key_hash, weekly_budget_tokens, is_admin, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		email, name, hash, weeklyBudget, boolInt(isAdmin), now())
+	// RETURNING works on both SQLite and PostgreSQL; pgx has no LastInsertId.
+	var id int64
+	err = s.queryRow(`INSERT INTO users (email, name, api_key_hash, weekly_budget_tokens, is_admin, created_at)
+		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+		email, name, hash, weeklyBudget, boolInt(isAdmin), now()).Scan(&id)
 	if err != nil {
 		return User{}, "", err
 	}
-	id, _ := res.LastInsertId()
 	return User{ID: id, Email: email, Name: name, WeeklyBudgetTokens: weeklyBudget, IsAdmin: isAdmin}, raw, nil
 }
 
@@ -165,12 +217,12 @@ func (s *Store) CreateUser(email, name string, weeklyBudget int64, isAdmin bool)
 func (s *Store) UpdateUser(email string, weeklyBudget *int64, disabled *bool, rotateKey bool) (string, error) {
 	var newRaw string
 	if weeklyBudget != nil {
-		if _, err := s.db.Exec("UPDATE users SET weekly_budget_tokens = ? WHERE email = ?", *weeklyBudget, email); err != nil {
+		if _, err := s.exec("UPDATE users SET weekly_budget_tokens = ? WHERE email = ?", *weeklyBudget, email); err != nil {
 			return "", err
 		}
 	}
 	if disabled != nil {
-		if _, err := s.db.Exec("UPDATE users SET disabled = ? WHERE email = ?", boolInt(*disabled), email); err != nil {
+		if _, err := s.exec("UPDATE users SET disabled = ? WHERE email = ?", boolInt(*disabled), email); err != nil {
 			return "", err
 		}
 	}
@@ -179,13 +231,13 @@ func (s *Store) UpdateUser(email string, weeklyBudget *int64, disabled *bool, ro
 		if err != nil {
 			return "", err
 		}
-		if _, err := s.db.Exec("UPDATE users SET api_key_hash = ? WHERE email = ?", hash, email); err != nil {
+		if _, err := s.exec("UPDATE users SET api_key_hash = ? WHERE email = ?", hash, email); err != nil {
 			return "", err
 		}
 		newRaw = raw
 	}
 	var n int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE email = ?", email).Scan(&n); err != nil {
+	if err := s.queryRow("SELECT COUNT(*) FROM users WHERE email = ?", email).Scan(&n); err != nil {
 		return "", err
 	}
 	if n == 0 {
@@ -199,7 +251,7 @@ func (s *Store) UpdateUser(email string, weeklyBudget *int64, disabled *bool, ro
 func (s *Store) AuthUser(rawKey string) (User, error) {
 	var u User
 	var disabled, isAdmin int
-	err := s.db.QueryRow(`SELECT id, email, name, weekly_budget_tokens, is_admin, disabled
+	err := s.queryRow(`SELECT id, email, name, weekly_budget_tokens, is_admin, disabled
 		FROM users WHERE api_key_hash = ?`, hashKey(rawKey)).
 		Scan(&u.ID, &u.Email, &u.Name, &u.WeeklyBudgetTokens, &isAdmin, &disabled)
 	if err == sql.ErrNoRows || (err == nil && disabled == 1) {
@@ -244,9 +296,13 @@ func (s *Store) RecordHeartbeat(userID int64, hb Heartbeat) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO seat_status
+	if _, err := tx.Exec(s.q(`INSERT INTO seat_status
 		(user_id, hostname, last_seen, ses_version, worker_enabled, worker_state, running_task)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (user_id, hostname) DO UPDATE SET
+			last_seen = excluded.last_seen, ses_version = excluded.ses_version,
+			worker_enabled = excluded.worker_enabled, worker_state = excluded.worker_state,
+			running_task = excluded.running_task`),
 		userID, hb.Hostname, now(), hb.SesVersion,
 		boolInt(hb.Worker.Enabled), defaultStr(hb.Worker.State, "off"), hb.Worker.RunningTask); err != nil {
 		return err
@@ -258,9 +314,13 @@ func (s *Store) RecordHeartbeat(userID int64, hb Heartbeat) error {
 		if d.Day == "" {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO usage_days
+		if _, err := tx.Exec(s.q(`INSERT INTO usage_days
 			(user_id, day, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, api_calls, sessions, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (user_id, day) DO UPDATE SET
+				input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens,
+				cache_creation_tokens = excluded.cache_creation_tokens, cache_read_tokens = excluded.cache_read_tokens,
+				api_calls = excluded.api_calls, sessions = excluded.sessions, updated_at = excluded.updated_at`),
 			userID, d.Day, d.InputTokens, d.OutputTokens, d.CacheCreationTokens, d.CacheReadTokens,
 			d.APICalls, d.Sessions, now()); err != nil {
 			return err
@@ -289,14 +349,14 @@ func (s *Store) Capacity() ([]SeatCapacity, error) {
 	weekStart := time.Now().AddDate(0, 0, -6).Format("2006-01-02")
 	today := time.Now().Format("2006-01-02")
 
-	rows, err := s.db.Query(`
+	rows, err := s.query(`
 		SELECT u.email, u.name, u.weekly_budget_tokens,
 			COALESCE(st.hostname, ''), COALESCE(st.last_seen, ''),
 			COALESCE(st.worker_enabled, 0), COALESCE(st.worker_state, 'off'), COALESCE(st.running_task, ''),
-			COALESCE((SELECT SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens / 10)
-				FROM usage_days d WHERE d.user_id = u.id AND d.day >= ?), 0),
-			COALESCE((SELECT SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens / 10)
-				FROM usage_days d WHERE d.user_id = u.id AND d.day = ?), 0)
+			CAST(COALESCE((SELECT SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens / 10)
+				FROM usage_days d WHERE d.user_id = u.id AND d.day >= ?), 0) AS BIGINT),
+			CAST(COALESCE((SELECT SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens / 10)
+				FROM usage_days d WHERE d.user_id = u.id AND d.day = ?), 0) AS BIGINT)
 		FROM users u
 		LEFT JOIN seat_status st ON st.user_id = u.id
 			AND st.last_seen = (SELECT MAX(last_seen) FROM seat_status WHERE user_id = u.id)
@@ -340,11 +400,11 @@ type UserUsageReport struct {
 }
 
 func (s *Store) UsageReport(since, until string) ([]UserUsageReport, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.query(`
 		SELECT u.email, u.name, u.weekly_budget_tokens,
-			COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens / 10), 0),
-			COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens), 0),
-			COUNT(d.day), COALESCE(SUM(d.sessions), 0)
+			CAST(COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens / 10), 0) AS BIGINT),
+			CAST(COALESCE(SUM(d.input_tokens + d.output_tokens + d.cache_creation_tokens + d.cache_read_tokens), 0) AS BIGINT),
+			COUNT(d.day), CAST(COALESCE(SUM(d.sessions), 0) AS BIGINT)
 		FROM users u
 		LEFT JOIN usage_days d ON d.user_id = u.id AND d.day >= ? AND d.day <= ?
 		WHERE u.disabled = 0
